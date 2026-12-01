@@ -15,6 +15,10 @@ int main() {
 
     boost::asio::io_context loop;
     auto channel = asio::intercept_async(loop.get_executor(), [&] { return &pipe.client; });
+    auto cancelled = channel.invoke(Method<Probe>{"/probe"}, {});
+    cancelled.cancel();
+    if (!cancelled.finished().ready()) return 2;
+
     auto rpc = channel.invoke(Method<Probe>{"/probe"}, {});
     auto finished = asio::async_finish(rpc, boost::asio::use_future);
     loop.poll();

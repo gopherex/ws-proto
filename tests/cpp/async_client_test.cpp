@@ -723,3 +723,161 @@ TEST(AsyncClient, ACancellationFiredBeforeStartEndsTheCallCancelled) {
     EXPECT_EQ(result.get().error().code, Code::cancelled);
     EXPECT_EQ(served, 0);
 }
+
+TEST(AsyncClient, CallerCancelsResultWhileLinkStaysDown) {
+    using namespace std::chrono_literals;
+    ws_proto::testing::Loopback pipe;
+    net::io_context io;
+    bool retrying = false;
+    auto channel = wa::intercept_async(io.get_executor(), []() -> Session* { return nullptr; }, Backoff{retrying});
+    auto rpc = channel.invoke(Method<Unary>{"/unary"}, {}, Text{});
+    net::cancellation_signal cancel;
+    auto result = net::co_spawn(io, rpc.result(), net::bind_cancellation_slot(cancel.slot(), net::use_future));
+    pump(io, pipe);
+    ASSERT_TRUE(retrying);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::timeout);
+    cancel.emit(net::cancellation_type::terminal);
+    pump(io, pipe);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
+    EXPECT_EQ(result.get().error().code, Code::cancelled);
+    EXPECT_TRUE(rpc.finished().ready());
+}
+
+TEST(AsyncClient, CancelBeforeFirstStepPublishesTerminalStatusImmediately) {
+    using namespace std::chrono_literals;
+    ws_proto::testing::Loopback pipe;
+    net::io_context io;
+    int opened = 0;
+    auto channel = wa::intercept_async(io.get_executor(), [&]() -> Session* { ++opened; return nullptr; });
+    auto rpc = channel.invoke(Method<Unary>{"/unary"}, {}, Text{});
+    rpc.cancel();
+    EXPECT_TRUE(rpc.finished().ready());
+    auto result = net::co_spawn(io, rpc.result(), net::use_future);
+    pump(io, pipe);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
+    EXPECT_EQ(result.get().error().code, Code::cancelled);
+    EXPECT_EQ(opened, 0);
+}
+
+TEST(AsyncClient, ReadyLinkRunsOnceAndLateResultUsesTerminalState) {
+    using namespace std::chrono_literals;
+    ws_proto::testing::Loopback pipe;
+    net::io_context io;
+    int served = 0;
+    pipe.server.register_method(Method<Unary>{"/unary"}, [&](auto call) {
+        ++served;
+        Text response;
+        response.set_value("ready");
+        EXPECT_TRUE(call.write(response));
+        call.finish();
+    });
+    pipe.open();
+    auto channel = wa::intercept_async(io.get_executor(), [&] { return &pipe.client; });
+    auto rpc = channel.invoke(Method<Unary>{"/unary"}, {}, Text{});
+    pump(io, pipe);
+    ASSERT_TRUE(rpc.finished().ready());
+    auto result = net::co_spawn(io, rpc.result(), net::use_future);
+    pump(io, pipe);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
+    EXPECT_EQ(result.get().value().value(), "ready");
+    EXPECT_EQ(served, 1);
+}
+
+namespace {
+// This timer completes the expected fake expiry without consulting real time.
+class ImmediateHostTimer {
+public:
+    explicit ImmediateHostTimer(net::any_io_executor executor) : timer_(std::move(executor)) {}
+    ImmediateHostTimer(const ImmediateHostTimer&) = delete;
+    auto now() const -> Clock::time_point { return now_; }
+    void expires_at(Clock::time_point expiry) {
+        if (expiry == Clock::time_point{} + std::chrono::hours(1)) {
+            now_ = expiry;
+            timer_.expires_at(Clock::time_point::min());
+        } else {
+            timer_.expires_at(Clock::time_point::max());
+        }
+    }
+    void cancel() { timer_.cancel(); }
+    template<class Token>
+    auto async_wait(Token&& token) { return timer_.async_wait(std::forward<Token>(token)); }
+private:
+    net::steady_timer timer_;
+    Clock::time_point now_{};
+};
+} // namespace
+
+TEST(AsyncClient, HostClockRetryRunsOnceWhenProviderBecomesReady) {
+    using namespace std::chrono_literals;
+    ws_proto::testing::Loopback pipe;
+    net::io_context io;
+    bool retrying = false;
+    int opens = 0, served = 0;
+    pipe.server.register_method(Method<Unary>{"/unary"}, [&](auto call) {
+        ++served;
+        EXPECT_TRUE(call.write(Text{}));
+        call.finish();
+    });
+    pipe.open();
+    auto channel = wa::intercept_async<ImmediateHostTimer>(io.get_executor(), [&]() -> Session* {
+        ++opens;
+        return retrying ? &pipe.client : nullptr;
+    }, Backoff{retrying});
+    auto rpc = channel.invoke(Method<Unary>{"/unary"}, {}, Text{});
+    auto result = net::co_spawn(io, rpc.result(), net::use_future);
+    pump(io, pipe);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
+    EXPECT_TRUE(result.get());
+    EXPECT_EQ(opens, 2);
+    EXPECT_EQ(served, 1);
+}
+
+TEST(AsyncClient, CallerCancelsInFlightResultAndSignalsServer) {
+    using namespace std::chrono_literals;
+    ws_proto::testing::Loopback pipe;
+    net::io_context io;
+    std::optional<TypedServerCall<Text, Text>> server_call;
+    pipe.server.register_method(Method<Unary>{"/unary"}, [&](auto call) { server_call.emplace(std::move(call)); });
+    pipe.open();
+    auto channel = wa::intercept_async(io.get_executor(), [&] { return &pipe.client; });
+    auto rpc = channel.invoke(Method<Unary>{"/unary"}, {}, Text{});
+    net::cancellation_signal cancel;
+    auto result = net::co_spawn(io, rpc.result(), net::bind_cancellation_slot(cancel.slot(), net::use_future));
+    pump(io, pipe);
+    ASSERT_TRUE(server_call);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::timeout);
+    cancel.emit(net::cancellation_type::terminal);
+    pump(io, pipe);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
+    EXPECT_EQ(result.get().error().code, Code::cancelled);
+    EXPECT_TRUE(server_call->cancellation().ready());
+}
+
+TEST(AsyncClient, WaitingForLinkInOpenRunsTheRequestExactlyOnce) {
+    using namespace std::chrono_literals;
+    ws_proto::testing::Loopback pipe;
+    net::io_context io;
+    SignalSource ready;
+    int opens = 0, served = 0;
+    pipe.server.register_method(Method<Unary>{"/unary"}, [&](auto call) {
+        ++served;
+        EXPECT_TRUE(call.write(Text{}));
+        call.finish();
+    });
+    auto channel = wa::intercept_async(io.get_executor(), [&] {
+        ++opens;
+        return &pipe.client;
+    }, AwaitOpen{ready.signal()});
+    auto rpc = channel.invoke(Method<Unary>{"/unary"}, {}, Text{});
+    auto result = net::co_spawn(io, rpc.result(), net::use_future);
+    pump(io, pipe);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::timeout);
+    ASSERT_EQ(opens, 0);
+    pipe.open();
+    ready.notify();
+    pump(io, pipe);
+    ASSERT_EQ(result.wait_for(0s), std::future_status::ready);
+    EXPECT_TRUE(result.get());
+    EXPECT_EQ(opens, 1);
+    EXPECT_EQ(served, 1);
+}

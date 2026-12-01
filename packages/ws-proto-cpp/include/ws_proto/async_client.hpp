@@ -9,6 +9,7 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <cmath>
+#include <concepts>
 #include <deque>
 #include <tuple>
 #include <variant>
@@ -111,8 +112,8 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
     std::size_t retry_bytes = 0, retry_limit = 0;
     bool committed = !retries, half_closed = false, active = false, closing = false;
     bool reading = false, writing = false, passed_open = false, commit_after_replay = false;
-    // The supervising frame has started. Before it, a cancellation is only recorded: the frame sees `stopping`
-    // when it runs, while a cancellation signal emitted into its slot would throw out of co_spawn's own entry.
+    // Do not emit cancellation into co_spawn before the supervising frame enters: its own entry would throw.
+    // A cancellation before that point publishes a terminal status without running the hook chain.
     bool running = false;
 
     AsyncState(net::any_io_executor ex, Method method, std::shared_ptr<std::tuple<Provider, Hooks...>> chain,
@@ -150,30 +151,45 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
         stop.notify();
         retry_timer.cancel();
         if (call) call->cancel();
-        if (running) run_cancel.emit(net::cancellation_type::terminal);
+        if (!running) {
+            closing = true;
+            cancel_subscription.reset();
+            deadline_timer.cancel();
+            publish_terminal(*stopping);
+            return;
+        }
+        run_cancel.emit(net::cancellation_type::terminal);
         changed.notify();
     }
 
-    static void set_expiry(Timer& timer, Clock::time_point when) {
+    static auto timer_now(Timer& timer) -> Clock::time_point {
+        if constexpr (requires { { timer.now() } -> std::same_as<Clock::time_point>; }) {
+            return timer.now();
+        } else {
+            return Clock::now();
+        }
+    }
+
+    static void set_expiry(Timer& timer, Clock::time_point when, Clock::time_point now) {
         if constexpr (requires { timer.expires_at(when); }) {
             timer.expires_at(when);
         } else {
             // Use bounded intervals for relative timers, which add their own clock reading.
-            const auto now = Clock::now();
             constexpr auto maximum_interval = Clock::duration::max() / 2;
-            const auto limit = now + std::min(maximum_interval, Clock::time_point::max() - now);
-            timer.expires_after(std::max(Clock::duration::zero(), std::min(when, limit) - now));
+            const auto limit = std::min(now, Clock::time_point::max() - maximum_interval) + maximum_interval;
+            timer.expires_after(std::clamp(when, now, limit) - now);
         }
     }
 
     void arm_deadline() {
         deadline_timer.cancel();
         if (!options.deadline) return;
-        if (*options.deadline <= Clock::now()) {
+        const auto now = Clock::now();
+        if (*options.deadline <= now) {
             cancel({Code::deadline_exceeded, "deadline exceeded"});
             return;
         }
-        set_expiry(deadline_timer, *options.deadline);
+        set_expiry(deadline_timer, *options.deadline, now);
         deadline_timer.async_wait([weak = this->weak_from_this()](boost::system::error_code ec) {
             if (!ec)
                 if (auto self = weak.lock(); self && !self->stopping && !self->closing) self->arm_deadline();
@@ -428,12 +444,12 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
                     if (stopping) co_return *stopping;
                     if (retry) {
                         const auto delay = std::max(Clock::duration::zero(), *retry);
-                        const auto now = Clock::now();
-                        const auto retry_at = now + std::min(delay, Clock::time_point::max() - now);
+                        const auto now = timer_now(retry_timer);
+                        const auto retry_at = std::min(now, Clock::time_point::max() - delay) + delay;
                         do {
-                            set_expiry(retry_timer, retry_at);
+                            set_expiry(retry_timer, retry_at, timer_now(retry_timer));
                             co_await retry_timer.async_wait(use);
-                        } while (!stopping && Clock::now() < retry_at);
+                        } while (!stopping && timer_now(retry_timer) < retry_at);
                         continue;
                     }
                 }
@@ -445,6 +461,7 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
     }
 
     static Awaitable<void> supervise(std::shared_ptr<AsyncState> self, std::optional<Request> first) {
+        if (self->terminal) co_return;
         self->running = true;
         Status status;
         try { status = co_await self->run(std::move(first)); }
@@ -460,20 +477,24 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
         if (self->call && !self->call->status()) self->call->cancel();
         co_await net::this_coro::reset_cancellation_state(net::disable_cancellation());
         self->stop.notify();
-        self->terminal = co_await self->finish_hooks(std::move(status));
-        if (!self->leading.ready()) {
-            self->leading.notify();
-            if (self->options.on_header) {
-                try { self->options.on_header(self->headers); }
+        self->publish_terminal(co_await self->finish_hooks(std::move(status)));
+    }
+
+    void publish_terminal(Status status) {
+        terminal = std::move(status);
+        if (!leading.ready()) {
+            leading.notify();
+            if (options.on_header) {
+                try { options.on_header(headers); }
                 catch (...) {}
             }
         }
-        if (self->options.on_trailer) {
-            try { self->options.on_trailer(self->trailers); }
+        if (options.on_trailer) {
+            try { options.on_trailer(trailers); }
             catch (...) {}
         }
-        self->finished.notify();
-        self->changed.notify();
+        finished.notify();
+        changed.notify();
     }
 
     Subscription subscribe_cancellation(const Signal& signal) {
@@ -485,7 +506,9 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
 
     void start(std::optional<Request> first) {
         cancel_subscription = subscribe_cancellation(options.cancellation);
+        if (terminal) return;
         arm_deadline();
+        if (terminal) return;
         // The completion handler owns the state: the spawned frame is bound to run_cancel's slot, and Asio clears
         // that slot after the frame's locals are gone. Without this, supervise's own reference can be the last one,
         // and the signal would die before its slot is cleared.
