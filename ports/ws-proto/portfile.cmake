@@ -1,7 +1,7 @@
 vcpkg_from_git(
     OUT_SOURCE_PATH source
     URL https://github.com/gopherex/ws-proto.git
-    REF 1c2a1a6659699fdf1483b8e0f961217a6ea6b038
+    REF 29da09837d719ca9f29858f03688e57b32827c02
 )
 
 vcpkg_check_features(OUT_FEATURE_OPTIONS feature_options FEATURES asio WS_PROTO_WITH_ASIO)
