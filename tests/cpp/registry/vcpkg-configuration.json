@@ -4,7 +4,7 @@
       "kind": "git",
       "repository": "https://github.com/gopherex/ws-proto.git",
       "reference": "master",
-      "baseline": "5892a01a2ec6890f4da91b53be39ed211b42f102",
+      "baseline": "797facfba34113570dc3e056e139987134483462",
       "packages": ["ws-proto", "protoc-gen-ws-cpp"]
     }
   ]
