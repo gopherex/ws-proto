@@ -7,10 +7,14 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <google/protobuf/message_lite.h>
 
 #include <cmath>
 #include <concepts>
 #include <deque>
+#include <functional>
+#include <memory>
+#include <string_view>
 #include <tuple>
 #include <variant>
 
@@ -52,6 +56,26 @@ struct ExponentialBackoff {
     }
 };
 
+// What a hook knows of the call: the method's path and kind, and the tag the channel's describe function gave the
+// method. Hooks are not templates of the method: one call machine serves every method of a channel.
+template<class Tag>
+struct CallInfo {
+    std::string_view path;
+    MethodKind kind;
+    Tag tag;
+};
+
+// The channel's map from a generated method to its tag. Without one, every method's tag is std::monostate.
+template<class Tag, class Fn>
+struct Describe {
+    Fn fn;
+};
+
+template<class Tag, class Fn>
+auto describe(Fn fn) { return Describe<Tag, Fn>{std::move(fn)}; }
+
+using MessagePtr = std::unique_ptr<google::protobuf::MessageLite>;
+
 namespace detail {
 // A hook's own state of one call: `typename Hook::call_state`, made fresh for every call and passed to the
 // hook's methods as their last argument. A hook without it keeps no state of its own per call.
@@ -77,26 +101,29 @@ struct Event {
     std::optional<SignalSource> source;
 };
 
-template<class Timer, class Method, class Provider, class... Hooks>
-struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provider, Hooks...>> {
-    using Rpc = typename Method::CallType;
-    using Request = typename Rpc::RequestType;
-    using Response = typename Rpc::ResponseType;
-    static constexpr bool uploads = Method::kind == MethodKind::bidi || Method::kind == MethodKind::client_streaming;
-    static constexpr bool downloads = Method::kind == MethodKind::bidi || Method::kind == MethodKind::server_streaming;
+constexpr bool uploads(MethodKind kind) { return kind == MethodKind::bidi || kind == MethodKind::client_streaming; }
+constexpr bool downloads(MethodKind kind) { return kind == MethodKind::bidi || kind == MethodKind::server_streaming; }
+
+// One call machine per channel type: the method, its messages and its kind are values, so a program with hundreds of
+// methods compiles it once. The typed surface of a method is AsyncRpc below.
+template<class Timer, class Tag, class Provider, class... Hooks>
+struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Tag, Provider, Hooks...>> {
+    using Info = CallInfo<Tag>;
+    using Message = google::protobuf::MessageLite;
     template<class Hook>
     static constexpr bool can_retry =
-        requires(Hook& hook, Method method, const AttemptFailure& failure, CallContext ctx) {
-            hook.attempt_failed(method, failure, ctx);
+        requires(Hook& hook, const Info& info, const AttemptFailure& failure, CallContext ctx) {
+            hook.attempt_failed(info, failure, ctx);
         } ||
-        requires(Hook& hook, Method method, const AttemptFailure& failure, CallContext ctx,
-                 typename HookState<Hook>::type& state) { hook.attempt_failed(method, failure, ctx, state); };
+        requires(Hook& hook, const Info& info, const AttemptFailure& failure, CallContext ctx,
+                 typename HookState<Hook>::type& state) { hook.attempt_failed(info, failure, ctx, state); };
     static constexpr bool retries = (can_retry<Hooks> || ...);
 
     net::any_io_executor executor;
     Timer deadline_timer, retry_timer;
     net::cancellation_signal run_cancel;
-    Method method;
+    Info info;
+    const Message* prototype;
     std::shared_ptr<std::tuple<Provider, Hooks...>> chain;
     std::tuple<typename HookState<Hooks>::type...> hook_states;
     Options options;
@@ -104,7 +131,7 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
     SignalSource stop, finished, leading;
     Subscription cancel_subscription, hook_cancel_subscription, response_subscription;
     Event changed;
-    std::deque<std::pair<Response, std::size_t>> responses;
+    std::deque<std::pair<MessagePtr, std::size_t>> responses;
     std::size_t max_responses = 0;
     Metadata headers, trailers;
     std::optional<Status> stopping, terminal;
@@ -116,16 +143,19 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
     // A cancellation before that point publishes a terminal status without running the hook chain.
     bool running = false;
 
-    AsyncState(net::any_io_executor ex, Method method, std::shared_ptr<std::tuple<Provider, Hooks...>> chain,
-               Options options)
-        : executor(std::move(ex)), deadline_timer(executor), retry_timer(executor), method(method),
-          chain(std::move(chain)), options(std::move(options)) {}
+    AsyncState(net::any_io_executor ex, Info info, const Message& prototype,
+               std::shared_ptr<std::tuple<Provider, Hooks...>> chain, Options options)
+        : executor(std::move(ex)), deadline_timer(executor), retry_timer(executor), info(std::move(info)),
+          prototype(&prototype), chain(std::move(chain)), options(std::move(options)) {}
 
     CallContext context() { return {stop.signal(), options.deadline}; }
 
     // The call state of the I-th hook (1-based, as in the chain after its provider).
     template<std::size_t I>
     auto& state_of() { return std::get<I - 1>(hook_states); }
+
+    bool downloading() const { return downloads(info.kind); }
+    bool processes_responses() const { return !downloading() || intercept_receives; }
 
     void commit() {
         if (std::exchange(committed, true)) return;
@@ -201,10 +231,10 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
         if constexpr (I <= sizeof...(Hooks)) {
             auto& hook = std::get<I>(*chain);
             auto next = [this](Options next_options) { return open<I + 1>(std::move(next_options)); };
-            if constexpr (requires { hook.open(method, opts, next, context(), state_of<I>()); }) {
-                co_return co_await hook.open(method, std::move(opts), next, context(), state_of<I>());
-            } else if constexpr (requires { hook.open(method, opts, next, context()); }) {
-                co_return co_await hook.open(method, std::move(opts), next, context());
+            if constexpr (requires { hook.open(info, opts, next, context(), state_of<I>()); }) {
+                co_return co_await hook.open(info, std::move(opts), next, context(), state_of<I>());
+            } else if constexpr (requires { hook.open(info, opts, next, context()); }) {
+                co_return co_await hook.open(info, std::move(opts), next, context());
             } else {
                 co_return co_await next(std::move(opts));
             }
@@ -224,36 +254,35 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
     }
 
     template<class Hook>
-    static constexpr bool sends_with_state = requires(Hook& hook, Method method, Request& message, CallContext ctx,
+    static constexpr bool sends_with_state = requires(Hook& hook, const Info& info, Message& message, CallContext ctx,
                                                       typename HookState<Hook>::type& state) {
-        hook.send(method, message, ctx, state);
+        hook.send(info, message, ctx, state);
     };
     template<class Hook>
     static constexpr bool sends = sends_with_state<Hook> ||
-        requires(Hook& hook, Method method, Request& message, CallContext ctx) { hook.send(method, message, ctx); };
+        requires(Hook& hook, const Info& info, Message& message, CallContext ctx) { hook.send(info, message, ctx); };
     template<class Hook>
-    static constexpr bool receives_with_state = requires(Hook& hook, Method method, Response& message,
+    static constexpr bool receives_with_state = requires(Hook& hook, const Info& info, Message& message,
                                                          CallContext ctx, typename HookState<Hook>::type& state) {
-        hook.receive(method, message, ctx, state);
+        hook.receive(info, message, ctx, state);
     };
     template<class Hook>
     static constexpr bool receives = receives_with_state<Hook> ||
-        requires(Hook& hook, Method method, Response& message, CallContext ctx) { hook.receive(method, message, ctx); };
+        requires(Hook& hook, const Info& info, Message& message, CallContext ctx) { hook.receive(info, message, ctx); };
 
     static constexpr bool intercept_sends = (sends<Hooks> || ...);
     static constexpr bool intercept_receives = (receives<Hooks> || ...);
-    static constexpr bool process_responses = !downloads || intercept_receives;
 
     template<std::size_t I = 1>
-    Awaitable<Result<void>> send_hooks(Request& message) {
+    Awaitable<Result<void>> send_hooks(Message& message) {
         if constexpr (I <= sizeof...(Hooks)) {
             auto& hook = std::get<I>(*chain);
             using Hook = std::remove_reference_t<decltype(hook)>;
             if constexpr (sends_with_state<Hook>) {
-                auto result = co_await hook.send(method, message, context(), state_of<I>());
+                auto result = co_await hook.send(info, message, context(), state_of<I>());
                 if (!result || stopping) co_return result;
             } else if constexpr (sends<Hook>) {
-                auto result = co_await hook.send(method, message, context());
+                auto result = co_await hook.send(info, message, context());
                 if (!result || stopping) co_return result;
             }
             co_return co_await send_hooks<I + 1>(message);
@@ -261,15 +290,15 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
     }
 
     template<std::size_t I = sizeof...(Hooks)>
-    Awaitable<Result<void>> receive_hooks(Response& message) {
+    Awaitable<Result<void>> receive_hooks(Message& message) {
         if constexpr (I > 0) {
             auto& hook = std::get<I>(*chain);
             using Hook = std::remove_reference_t<decltype(hook)>;
             if constexpr (receives_with_state<Hook>) {
-                auto result = co_await hook.receive(method, message, context(), state_of<I>());
+                auto result = co_await hook.receive(info, message, context(), state_of<I>());
                 if (!result || stopping) co_return result;
             } else if constexpr (receives<Hook>) {
-                auto result = co_await hook.receive(method, message, context());
+                auto result = co_await hook.receive(info, message, context());
                 if (!result || stopping) co_return result;
             }
             co_return co_await receive_hooks<I - 1>(message);
@@ -280,11 +309,11 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
     Awaitable<Status> finish_hooks(Status status) {
         if constexpr (I > 0) {
             auto& hook = std::get<I>(*chain);
-            if constexpr (requires { hook.finish(method, status, context(), state_of<I>()); }) {
-                try { status = co_await hook.finish(method, status, context(), state_of<I>()); }
+            if constexpr (requires { hook.finish(info, status, context(), state_of<I>()); }) {
+                try { status = co_await hook.finish(info, status, context(), state_of<I>()); }
                 catch (...) { status = {Code::internal, "finish interceptor threw"}; }
-            } else if constexpr (requires { hook.finish(method, status, context()); }) {
-                try { status = co_await hook.finish(method, status, context()); }
+            } else if constexpr (requires { hook.finish(info, status, context()); }) {
+                try { status = co_await hook.finish(info, status, context()); }
                 catch (...) { status = {Code::internal, "finish interceptor threw"}; }
             }
             co_return co_await finish_hooks<I - 1>(std::move(status));
@@ -295,19 +324,25 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
     Awaitable<RetryDecision> retry_hooks(const AttemptFailure& failure) {
         if constexpr (I > 0) {
             auto& hook = std::get<I>(*chain);
-            if constexpr (requires { hook.attempt_failed(method, failure, context(), state_of<I>()); }) {
-                co_return co_await hook.attempt_failed(method, failure, context(), state_of<I>());
-            } else if constexpr (requires { hook.attempt_failed(method, failure, context()); }) {
-                co_return co_await hook.attempt_failed(method, failure, context());
+            if constexpr (requires { hook.attempt_failed(info, failure, context(), state_of<I>()); }) {
+                co_return co_await hook.attempt_failed(info, failure, context(), state_of<I>());
+            } else if constexpr (requires { hook.attempt_failed(info, failure, context()); }) {
+                co_return co_await hook.attempt_failed(info, failure, context());
             } else co_return co_await retry_hooks<I - 1>(failure);
         } else co_return std::nullopt;
     }
 
-    static Result<std::string> encode(const Request& request) {
+    static Result<std::string> encode(const Message& request) {
         std::string bytes;
         if (!request.IsInitialized() || !request.SerializeToString(&bytes))
             return std::unexpected(Status{Code::invalid_argument, "uninitialized protobuf request"});
         return bytes;
+    }
+
+    MessagePtr parse(const std::string& bytes) const {
+        MessagePtr message(prototype->New());
+        if (!message->ParseFromString(bytes)) return nullptr;
+        return message;
     }
 
     void remember(const std::string& bytes) {
@@ -338,8 +373,8 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
         opts.on_trailer = {};
         opts.cancellation = {};
         // The logical upload observes every response before retaining its final value.
-        constexpr auto wire_kind = Method::kind == MethodKind::client_streaming ? MethodKind::bidi : Method::kind;
-        call.emplace(session->start(method.path, std::move(opts), wire_kind));
+        const auto wire_kind = info.kind == MethodKind::client_streaming ? MethodKind::bidi : info.kind;
+        call.emplace(session->start(info.path, std::move(opts), wire_kind));
         auto response = call->response_started();
         response_subscription = response.subscribe([weak = this->weak_from_this()] {
             if (auto self = weak.lock()) {
@@ -356,20 +391,18 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
             auto bytes = co_await detail::read(executor, *call, use, &Call::read_without_credit);
             if (!bytes || !*bytes) {
                 auto status = call->status().value_or(Status{Code::internal, "missing terminal status"});
-                if constexpr (!downloads)
-                    if (status.code == Code::ok && responses.empty())
-                        status = {Code::internal, "missing response"};
+                if (!downloading() && status.code == Code::ok && responses.empty())
+                    status = {Code::internal, "missing response"};
                 co_return status;
             }
-            Response response;
-            if (!response.ParseFromString(**bytes))
-                co_return Status{Code::data_loss, "invalid protobuf response"};
+            auto response = parse(**bytes);
+            if (!response) co_return Status{Code::data_loss, "invalid protobuf response"};
             if constexpr (intercept_receives) {
-                auto accepted = co_await receive_hooks(response);
+                auto accepted = co_await receive_hooks(*response);
                 if (!accepted) co_return std::move(accepted.error());
             }
             if (stopping) co_return *stopping;
-            if constexpr (Method::kind == MethodKind::client_streaming) {
+            if (info.kind == MethodKind::client_streaming) {
                 call->return_credit((**bytes).size());
                 responses.clear();
             }
@@ -377,12 +410,12 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
                 co_return Status{Code::resource_exhausted, "intercepted response backlog full"};
             responses.emplace_back(std::move(response), (**bytes).size());
             changed.notify();
-            if constexpr (Method::kind == MethodKind::unary)
+            if (info.kind == MethodKind::unary)
                 co_return call->status().value_or(Status{Code::internal, "missing terminal status"});
         }
     }
 
-    Awaitable<Status> run(std::optional<Request> first) {
+    Awaitable<Status> run(MessagePtr first) {
         if (stopping) co_return *stopping;
         auto opened = co_await open(options);
         if (!opened) co_return std::move(opened.error());
@@ -417,15 +450,14 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
                 if (half_closed) call->close_send();
                 active = true;
                 changed.notify();
-                if constexpr (process_responses) {
+                if (processes_responses()) {
                     auto done = call->finished().subscribe([this] { changed.notify(); });
                     while (!call->status() && !call->response_started().ready())
                         static_cast<void>(co_await async_wait(changed.signal(), use));
                     if (call->response_started().ready()) status = co_await receive_responses();
                     else {
                         status = *call->status();
-                        if constexpr (!downloads)
-                            if (status.code == Code::ok) status = {Code::internal, "missing response"};
+                        if (!downloading() && status.code == Code::ok) status = {Code::internal, "missing response"};
                     }
                 } else {
                     static_cast<void>(co_await async_wait(call->finished(), use));
@@ -460,7 +492,7 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
         co_return *stopping;
     }
 
-    static Awaitable<void> supervise(std::shared_ptr<AsyncState> self, std::optional<Request> first) {
+    static Awaitable<void> supervise(std::shared_ptr<AsyncState> self, MessagePtr first) {
         if (self->terminal) co_return;
         self->running = true;
         Status status;
@@ -504,7 +536,7 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
         });
     }
 
-    void start(std::optional<Request> first) {
+    void start(MessagePtr first) {
         cancel_subscription = subscribe_cancellation(options.cancellation);
         if (terminal) return;
         arm_deadline();
@@ -518,7 +550,7 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
             }));
     }
 
-    Awaitable<Result<void>> write(Request request) {
+    Awaitable<Result<void>> write(MessagePtr request) {
         if (writing || half_closed || closing || stopping)
             co_return std::unexpected(Status{Code::failed_precondition, "write side closed or write pending"});
         writing = true;
@@ -540,13 +572,13 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
         };
         try {
             if constexpr (intercept_sends) {
-                auto sent = co_await send_hooks(request);
+                auto sent = co_await send_hooks(*request);
                 if (!sent) {
                     cancel(sent.error());
                     co_return sent;
                 }
             }
-            auto bytes = encode(request);
+            auto bytes = encode(*request);
             if (bytes) co_return co_await submit(std::move(*bytes));
             cancel(bytes.error());
             co_return std::unexpected(std::move(bytes.error()));
@@ -565,23 +597,23 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
         return {};
     }
 
-    Awaitable<Result<std::optional<Response>>> read() {
+    Awaitable<Result<std::optional<MessagePtr>>> read() {
         if (reading) co_return std::unexpected(Status{Code::failed_precondition, "read already pending"});
         reading = true;
         struct Reset { bool& flag; ~Reset() { flag = false; } } reset{reading};
         for (;;) {
-            if constexpr (process_responses) {
-                if (!responses.empty() && (downloads || (terminal && terminal->code == Code::ok))) {
+            if (processes_responses()) {
+                if (!responses.empty() && (downloading() || (terminal && terminal->code == Code::ok))) {
                     auto [response, size] = std::move(responses.front());
                     responses.pop_front();
-                    if constexpr (downloads) call->return_credit(size);
+                    if (downloading()) call->return_credit(size);
                     co_return std::optional(std::move(response));
                 }
             } else if (call && (terminal || (committed && active))) {
                 auto bytes = co_await async_read(*call, use);
                 if (bytes && *bytes) {
-                    Response response;
-                    if (!response.ParseFromString(**bytes)) {
+                    auto response = parse(**bytes);
+                    if (!response) {
                         Status status{Code::data_loss, "invalid protobuf response"};
                         cancel(status);
                         co_return std::unexpected(status);
@@ -598,13 +630,9 @@ struct AsyncState : std::enable_shared_from_this<AsyncState<Timer, Method, Provi
             if (!woke) cancel({Code::cancelled, "read cancelled"});
         }
     }
-};
 
-template<class State>
-class AsyncRpc {
-    std::shared_ptr<State> state_;
-
-    static Awaitable<Result<void>> finish_call(std::shared_ptr<State> state) {
+    // The coroutines a call's handle starts own the state, so a handle may go away while they run.
+    static Awaitable<Result<void>> finish_call(std::shared_ptr<AsyncState> state) {
         auto waited = co_await async_wait(state->finished.signal(), use);
         if (!waited) {
             state->cancel(waited.error());
@@ -613,13 +641,7 @@ class AsyncRpc {
         if (state->terminal->code != Code::ok) co_return std::unexpected(*state->terminal);
         co_return Result<void>{};
     }
-    static Awaitable<Result<typename State::Response>> result_call(std::shared_ptr<State> state) {
-        auto response = co_await read_call(state);
-        if (!response) co_return std::unexpected(std::move(response.error()));
-        if (!*response) co_return std::unexpected(Status{Code::internal, "missing response"});
-        co_return std::move(**response);
-    }
-    static Awaitable<Result<std::optional<typename State::Response>>> read_call(std::shared_ptr<State> state) {
+    static Awaitable<Result<std::optional<MessagePtr>>> read_call(std::shared_ptr<AsyncState> state) {
         try { co_return co_await state->read(); }
         catch (const boost::system::system_error& error) {
             if (error.code() != net::error::operation_aborted) throw;
@@ -627,6 +649,38 @@ class AsyncRpc {
             state->cancel(status);
             co_return std::unexpected(std::move(status));
         }
+    }
+    static Awaitable<Result<MessagePtr>> result_call(std::shared_ptr<AsyncState> state) {
+        auto response = co_await read_call(std::move(state));
+        if (!response) co_return std::unexpected(std::move(response.error()));
+        if (!*response) co_return std::unexpected(Status{Code::internal, "missing response"});
+        co_return std::move(**response);
+    }
+    static Awaitable<Result<void>> write_call(std::shared_ptr<AsyncState> state, MessagePtr request) {
+        co_return co_await state->write(std::move(request));
+    }
+};
+
+// The typed handle of one call: what differs between methods is only the message types.
+template<class State, class Method>
+class AsyncRpc {
+    using Request = typename Method::CallType::RequestType;
+    using Response = typename Method::CallType::ResponseType;
+    static constexpr bool uploading = uploads(Method::kind);
+    static constexpr bool downloading = downloads(Method::kind);
+
+    std::shared_ptr<State> state_;
+
+    static Awaitable<Result<Response>> result_typed(std::shared_ptr<State> state) {
+        auto response = co_await State::result_call(std::move(state));
+        if (!response) co_return std::unexpected(std::move(response.error()));
+        co_return std::move(static_cast<Response&>(**response));
+    }
+    static Awaitable<Result<std::optional<Response>>> read_typed(std::shared_ptr<State> state) {
+        auto response = co_await State::read_call(std::move(state));
+        if (!response) co_return std::unexpected(std::move(response.error()));
+        if (!*response) co_return std::nullopt;
+        co_return std::optional<Response>(std::move(static_cast<Response&>(***response)));
     }
     template<class Next>
     static Awaitable<Result<void>> write_source(std::shared_ptr<State> state, Next next) {
@@ -640,7 +694,7 @@ class AsyncRpc {
                     co_return std::unexpected(std::move(item.error()));
                 }
                 if (!*item) co_return state->close_send();
-                auto written = co_await state->write(std::move(**item));
+                auto written = co_await state->write(std::make_unique<Request>(std::move(**item)));
                 if (!written) co_return written;
             }
             if (state->stopping) co_return std::unexpected(*state->stopping);
@@ -650,9 +704,6 @@ class AsyncRpc {
             state->cancel(status);
             co_return std::unexpected(state->stopping.value_or(status));
         }
-    }
-    static Awaitable<Result<void>> write_call(std::shared_ptr<State> state, typename State::Request request) {
-        co_return co_await state->write(std::move(request));
     }
 public:
     explicit AsyncRpc(std::shared_ptr<State> state) : state_(std::move(state)) {}
@@ -666,13 +717,15 @@ public:
     }
     ~AsyncRpc() { cancel(); }
     void cancel() { if (state_) state_->cancel({Code::cancelled, "cancelled"}); }
-    auto write(typename State::Request request) requires State::uploads { return write_call(state_, std::move(request)); }
+    auto write(Request request) requires uploading {
+        return State::write_call(state_, std::make_unique<Request>(std::move(request)));
+    }
     template<class Next>
-    auto write_from(Next next) requires State::uploads { return write_source(state_, std::move(next)); }
-    auto close_send() requires State::uploads { return state_->close_send(); }
-    auto read() const requires State::downloads { return read_call(state_); }
-    auto result() const requires (!State::downloads) { return result_call(state_); }
-    auto finish() const { return finish_call(state_); }
+    auto write_from(Next next) requires uploading { return write_source(state_, std::move(next)); }
+    auto close_send() requires uploading { return state_->close_send(); }
+    auto read() const requires downloading { return read_typed(state_); }
+    auto result() const requires (!downloading) { return result_typed(state_); }
+    auto finish() const { return State::finish_call(state_); }
     const auto& get_executor() const { return state_->executor; }
     auto headers_ready() const { return state_->leading.signal(); }
     auto finished() const { return state_->finished.signal(); }
@@ -680,31 +733,49 @@ public:
     const Metadata& trailers() const { return state_->trailers; }
 };
 
-template<class Timer, class Provider, class... Hooks>
+template<class Timer, class Tag, class Fn, class Provider, class... Hooks>
 class AsyncChannel {
+    using State = AsyncState<Timer, Tag, Provider, Hooks...>;
     net::any_io_executor executor_;
+    Fn describe_;
     std::shared_ptr<std::tuple<Provider, Hooks...>> chain_;
 public:
-    AsyncChannel(net::any_io_executor executor, Provider provider, Hooks... hooks)
-        : executor_(std::move(executor)),
+    AsyncChannel(net::any_io_executor executor, Fn describe, Provider provider, Hooks... hooks)
+        : executor_(std::move(executor)), describe_(std::move(describe)),
           chain_(std::make_shared<std::tuple<Provider, Hooks...>>(std::move(provider), std::move(hooks)...)) {}
 
     template<class Method, class... Args>
     auto invoke(Method method, Options options, const Args&... args) {
-        using State = AsyncState<Timer, Method, Provider, Hooks...>;
-        auto state = std::make_shared<State>(executor_, method, chain_, std::move(options));
-        if constexpr (sizeof...(Args)) state->start(std::optional<typename State::Request>(args...));
-        else state->start(std::nullopt);
-        return AsyncRpc<State>(std::move(state));
+        using Request = typename Method::CallType::RequestType;
+        using Response = typename Method::CallType::ResponseType;
+        auto state = std::make_shared<State>(executor_, CallInfo<Tag>{method.path, Method::kind, describe_(method)},
+                                             Response::default_instance(), chain_, std::move(options));
+        if constexpr (sizeof...(Args)) state->start(std::make_unique<Request>(args...));
+        else state->start(nullptr);
+        return AsyncRpc<State, Method>(std::move(state));
     }
+};
+
+struct NoTag {
+    std::monostate operator()(const auto&) const { return {}; }
 };
 } // namespace detail
 
-// Provider returns the session for this attempt, or nullptr if unavailable.
+// Provider returns the session for this attempt, or nullptr if unavailable. Hooks see every call as
+// CallInfo<std::monostate>; with a describe(...) first, as CallInfo<Tag> carrying the method's tag.
+template<class Timer = boost::asio::steady_timer, class Tag, class Fn, class Provider, class... Hooks>
+auto intercept_async(boost::asio::any_io_executor executor, Describe<Tag, Fn> describe, Provider provider,
+                     Hooks... hooks) {
+    return detail::AsyncChannel<Timer, Tag, Fn, Provider, Hooks...>(
+        std::move(executor), std::move(describe.fn), std::move(provider), std::move(hooks)...);
+}
+
 template<class Timer = boost::asio::steady_timer, class Provider, class... Hooks>
 auto intercept_async(boost::asio::any_io_executor executor, Provider provider, Hooks... hooks) {
-    return detail::AsyncChannel<Timer, Provider, Hooks...>(std::move(executor), std::move(provider), std::move(hooks)...);
+    return detail::AsyncChannel<Timer, std::monostate, detail::NoTag, Provider, Hooks...>(
+        std::move(executor), detail::NoTag{}, std::move(provider), std::move(hooks)...);
 }
+
 
 template<class Value, class Decoder>
 auto with_failure(boost::asio::awaitable<Result<Value>> operation, Decoder decoder)

@@ -133,15 +133,17 @@ Each hook object can implement any of the following methods. The first hook pass
 
 | Hook | Return type inside `boost::asio::awaitable` | Order |
 |---|---|---|
-| `open(method, options, next, context)` | `Result<void>` | Outer to inner |
-| `send(method, request, context)` | `Result<void>` | Outer to inner |
-| `receive(method, response, context)` | `Result<void>` | Inner to outer |
-| `attempt_failed(method, failure, context)` | `RetryDecision` | Inner to outer |
-| `finish(method, status, context)` | `Status` | Inner to outer |
+| `open(info, options, next, context)` | `Result<void>` | Outer to inner |
+| `send(info, request, context)` | `Result<void>` | Outer to inner |
+| `receive(info, response, context)` | `Result<void>` | Inner to outer |
+| `attempt_failed(info, failure, context)` | `RetryDecision` | Inner to outer |
+| `finish(info, status, context)` | `Status` | Inner to outer |
+
+Hooks are not templates of the method. `info` is a `const CallInfo<Tag>&`: the method's `path`, its `kind` and the `tag` the channel's describe function gave the method; messages are `google::protobuf::MessageLite&`. One call machine then serves every method of a channel, so a client of hundreds of methods compiles it once and only a thin typed handle per method. A hook that needs facts of the method passes a describe function first, `intercept_async(executor, ws_proto::asio::describe<Tag>(fn), session_provider, hooks...)`, where `fn(method)` returns the method's `Tag`; without it the tag is `std::monostate`. A hook whose `send` or `receive` takes another parameter type is not a send or receive hook: the channel calls only the signatures above.
 
 An open hook calls `co_await next(options)` once to pass its options along, or returns an error to refuse the call before sending an OPEN. It can await readiness before continuing. Message hooks take a mutable protobuf message and can return a status to refuse it. The implementation instantiates the send and receive hook chains only when a hook implements the corresponding method. Finish sees the logical terminal result once and can map it. Hooks that wait on external work can use `context.stop` and `context.deadline`. Hooks run on the serialized executor and may interleave while suspended.
 
-A hook that keeps state of each call declares a nested `call_state` type. The channel makes a fresh value-initialized `call_state` for every logical call and passes it by reference as the last argument of that hook's methods: `open(method, options, next, context, state)`, `send(…, state)`, `receive(…, state)`, `attempt_failed(…, state)`, `finish(…, state)`. One state lives across the call's attempts, from open to finish, so a tracing hook starts its span in `open` and ends it in `finish`. A hook without `call_state` keeps the signatures above.
+A hook that keeps state of each call declares a nested `call_state` type. The channel makes a fresh value-initialized `call_state` for every logical call and passes it by reference as the last argument of that hook's methods: `open(info, options, next, context, state)`, `send(…, state)`, `receive(…, state)`, `attempt_failed(…, state)`, `finish(…, state)`. One state lives across the call's attempts, from open to finish, so a tracing hook starts its span in `open` and ends it in `finish`. A hook without `call_state` keeps the signatures above.
 
 Dropping a call's handle cancels it. Cancellation before the first executor step publishes a `cancelled` terminal status immediately (`finished().ready()` is true), without opening a session or running call hooks. Canceling an outstanding Asio `result()` wait cancels the logical RPC and returns `unexpected(Status{Code::cancelled, ...})`, not a thrown `system_error`. Canceling a live attempt also signals the server. Terminal signals are level-triggered; a late waiter sees the already recorded result. Intermediate change notifications are used with state predicates on the serialized executor.
 

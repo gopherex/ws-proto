@@ -16,6 +16,9 @@ using namespace ws_proto;
 using Text = google::protobuf::StringValue;
 using Unary = Rpc<Text, Text, false, false>;
 using Bidi = Rpc<Text, Text, true, true>;
+using Message = google::protobuf::MessageLite;
+
+Text& text_of(Message& message) { return static_cast<Text&>(message); }
 
 struct Retry {
     int& attempts;
@@ -44,8 +47,8 @@ struct Traced {
         state.request = "open";
         co_return co_await next(std::move(options));
     }
-    net::awaitable<Result<void>> send(auto, Text& message, wa::CallContext, call_state& state) {
-        state.request = message.value();
+    net::awaitable<Result<void>> send(auto, Message& message, wa::CallContext, call_state& state) {
+        state.request = text_of(message).value();
         co_return Result<void>{};
     }
     net::awaitable<wa::RetryDecision> attempt_failed(auto, const wa::AttemptFailure& failure, wa::CallContext,
@@ -120,13 +123,15 @@ struct Trace {
         opts.headers[label] = "yes";
         co_return co_await next(std::move(opts));
     }
-    net::awaitable<Result<void>> send(auto, Text& text, wa::CallContext) {
+    net::awaitable<Result<void>> send(auto, Message& message, wa::CallContext) {
         steps.push_back("send " + label);
+        auto& text = text_of(message);
         text.set_value(text.value() + label);
         co_return Result<void>{};
     }
-    net::awaitable<Result<void>> receive(auto, Text& text, wa::CallContext) {
+    net::awaitable<Result<void>> receive(auto, Message& message, wa::CallContext) {
         steps.push_back("receive " + label);
+        auto& text = text_of(message);
         text.set_value(text.value() + label);
         co_return Result<void>{};
     }
@@ -261,7 +266,7 @@ struct AwaitOpen {
 };
 
 struct RefuseResponse {
-    net::awaitable<Result<void>> receive(auto, Text&, wa::CallContext) {
+    net::awaitable<Result<void>> receive(auto, Message&, wa::CallContext) {
         co_return std::unexpected(Status{Code::permission_denied, "response refused", {"details"}});
     }
     net::awaitable<Status> finish(auto, Status status, wa::CallContext) {
@@ -880,4 +885,39 @@ TEST(AsyncClient, WaitingForLinkInOpenRunsTheRequestExactlyOnce) {
     EXPECT_TRUE(result.get());
     EXPECT_EQ(opens, 1);
     EXPECT_EQ(served, 1);
+}
+
+struct SeenInfo {
+    std::vector<std::string>& seen;
+    net::awaitable<Result<void>> open(const wa::CallInfo<int>& info, Options opts, auto next, wa::CallContext) {
+        seen.push_back(std::string(info.path) + " " + std::to_string(static_cast<int>(info.kind)) + " " +
+                       std::to_string(info.tag));
+        co_return co_await next(std::move(opts));
+    }
+};
+
+TEST(AsyncClient, HooksSeeEachMethodsPathKindAndDescribedTag) {
+    ws_proto::testing::Loopback pipe;
+    net::io_context io;
+    pipe.server.register_method(Method<Unary>{"/unary"}, [](auto call) {
+        Text reply;
+        reply.set_value("ok");
+        EXPECT_TRUE(call.write(reply));
+        call.finish();
+    });
+    pipe.server.register_method(Method<Bidi>{"/live"}, [](auto call) { call.finish(); });
+    pipe.open();
+    std::vector<std::string> seen;
+    auto tag = wa::describe<int>([](auto method) { return method.path == "/unary" ? 1 : 2; });
+    auto channel = wa::intercept_async(io.get_executor(), tag, [&] { return &pipe.client; }, SeenInfo{seen});
+    auto unary = channel.invoke(Method<Unary>{"/unary"}, {}, Text{});
+    auto live = channel.invoke(Method<Bidi>{"/live"}, {});
+    auto result = net::co_spawn(io, unary.result(), net::use_future);
+    auto finished = net::co_spawn(io, live.finish(), net::use_future);
+    pump(io, pipe);
+    ASSERT_EQ(result.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    ASSERT_EQ(finished.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    EXPECT_EQ(result.get()->value(), "ok");
+    EXPECT_TRUE(finished.get());
+    EXPECT_EQ(seen, (std::vector<std::string>{"/unary 0 1", "/live 3 2"}));
 }
