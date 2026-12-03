@@ -7,7 +7,7 @@ ROOT_MODULE := github.com/gopherex/ws-proto
 # path), which we don't support yet — keep releases on v0/v1.
 MAX_MAJOR := 1
 
-.PHONY: help gen build-gen gen-example fmt test test-ts test-swift test-kotlin test-kotlin-ios test-kmp-swift test-android release
+.PHONY: help gen build-gen gen-example gen-rs fmt test test-ts test-rs test-swift test-kotlin test-kotlin-ios test-kmp-swift test-android release
 
 help:
 	@echo "make gen          - regenerate transport/*.pb.go via easyp"
@@ -15,6 +15,8 @@ help:
 	@echo "make gen-example  - regenerate the golden example/"
 	@echo "make test         - gofmt check + go vet + go test ./..."
 	@echo "make test-ts      - build + test the npm workspaces"
+	@echo "make gen-rs       - regenerate the Rust envelope and echo bindings"
+	@echo "make test-rs      - Rust fmt, clippy, tests, wasm build, Go interoperability"
 	@echo "make test-swift   - Swift tests against the Go interoperability server"
 	@echo "make test-cpp     - native tests and WASM client in Firefox against Go"
 	@echo "make test-kotlin  - Kotlin tests against the Go interoperability server"
@@ -37,6 +39,9 @@ build-gen:
 gen-example: build-gen
 	cd example && PATH="$(CURDIR)/bin:$$PATH" easyp generate
 
+gen-rs:
+	packages/ws-proto-rs/generate.sh
+
 fmt:
 	gofmt -w .
 
@@ -51,6 +56,14 @@ test-ts:
 	npm ci
 	npm run -ws build
 	npm run -ws test
+
+test-rs:
+	cd packages/ws-proto-rs
+	cargo fmt --all --check
+	cargo clippy --workspace --all-targets --all-features -- -D warnings
+	cargo test --workspace --all-features
+	cargo build -p ws-proto-echo --lib --target wasm32-unknown-unknown
+	../../scripts/with-mobile-server.sh cargo test -p ws-proto-echo --test interop -- --include-ignored
 
 test-swift:
 	scripts/with-mobile-server.sh swift test
@@ -97,8 +110,11 @@ release:
 	echo "  3) cancel"
 	read -r -p "> " action
 
-	set_npm_version() { # $1 = version (without v); bumps both workspaces + lockfile
+	set_npm_version() { # $1 = version (without v); bumps both npm workspaces + lockfile and the Rust workspace
 	  npm version "$$1" --no-git-tag-version --workspaces >/dev/null
+	  sed -i.bak -E '/^\[workspace.package\]/,/^\[/ s/^version = "[^"]*"/version = "'"$$1"'"/; s/^(ws-proto(-frame)? = \{ version = )"[^"]*"/\1"'"$$1"'"/' packages/ws-proto-rs/Cargo.toml
+	  rm packages/ws-proto-rs/Cargo.toml.bak
+	  (cd packages/ws-proto-rs && cargo update --workspace --offline >/dev/null)
 	}
 
 	case "$$action" in
@@ -123,7 +139,7 @@ release:
 	  new="$$MA.$$MI.$$PA"
 	  echo
 	  echo "Release v$$new — will:"
-	  echo "  - set npm version $$new in both packages (+ lockfile)"
+	  echo "  - set version $$new in both npm packages (+ lockfile) and the Rust workspace (+ Cargo.lock)"
 	  echo "  - commit 'chore(release): publish v$$new'"
 	  echo "  - create tag v$$new and push HEAD + tag (triggers CI release)"
 	  read -r -p "Type 'yes' to proceed: " ok

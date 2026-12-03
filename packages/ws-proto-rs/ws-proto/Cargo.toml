@@ -1,0 +1,32 @@
+[package]
+name = "ws-proto"
+description = "WebSocket transport for protobuf RPC services: sans-IO Rust runtime (wsrpc.v1 wire protocol)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["protobuf", "websocket", "rpc", "prost", "sans-io"]
+categories = ["network-programming", "web-programming::websocket"]
+
+[features]
+testing = []
+tokio = ["dep:tokio", "dep:tokio-tungstenite"]
+
+[dependencies]
+bytes.workspace = true
+futures.workspace = true
+prost.workspace = true
+ws-proto-frame.workspace = true
+tokio = { workspace = true, optional = true, features = ["rt", "time", "macros"] }
+tokio-tungstenite = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time", "test-util", "net"] }
+futures = { workspace = true, features = ["executor"] }
+ws-proto = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true

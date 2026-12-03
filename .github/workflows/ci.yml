@@ -75,6 +75,25 @@ jobs:
       - name: go test -race
         run: go test -race ./...
 
+  rust:
+    name: Rust (fmt, clippy, tests, wasm, Go interoperability)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.25"
+          cache-dependency-path: go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/ws-proto-rs
+      - name: Rust gates
+        run: make test-rs
+
   ts:
     name: TypeScript (build, test, cross-lang)
     runs-on: ubuntu-latest

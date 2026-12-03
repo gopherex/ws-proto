@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["ws-proto", "ws-proto-frame", "protoc-gen-ws-rs", "tests/echo"]
+
+[workspace.package]
+version = "1.16.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/gopherex/ws-proto"
+homepage = "https://github.com/gopherex/ws-proto"
+
+[workspace.dependencies]
+bytes = "1.10"
+prost = "0.14"
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+tokio = "1"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect"] }
+prost-types = "0.14"
+prost-build = { version = "0.14", default-features = false }
+protoc-gen-prost = "0.5"
+heck = "0.5"
+prettyplease = "0.2"
+proc-macro2 = "1.0"
+quote = "1.0"
+syn = { version = "2.0", features = ["parsing", "full"] }
+ws-proto = { version = "1.16.0", path = "ws-proto" }
+ws-proto-frame = { version = "1.16.0", path = "ws-proto-frame" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+module_name_repetitions = "allow"
+struct_excessive_bools = "allow"

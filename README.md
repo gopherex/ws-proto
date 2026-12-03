@@ -190,6 +190,21 @@ Prebuilt generators are also available in
 
 ---
 
+### Rust (git tag)
+
+```toml
+# Cargo.toml
+ws-proto = { git = "https://github.com/gopherex/ws-proto", tag = "v1.16.0" }            # features: tokio, testing
+```
+
+```bash
+cargo install --git https://github.com/gopherex/ws-proto --tag v1.16.0 --locked protoc-gen-ws-rs
+```
+
+The runtime is sans-IO and builds for `wasm32-unknown-unknown`; the `tokio` feature drives a session over
+`tokio-tungstenite`. Details: [packages/ws-proto-rs/ws-proto](packages/ws-proto-rs/ws-proto/README.md), generator:
+[packages/ws-proto-rs/protoc-gen-ws-rs](packages/ws-proto-rs/protoc-gen-ws-rs/README.md).
+
 ## Define your service
 
 ```proto
