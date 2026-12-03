@@ -187,3 +187,86 @@ async fn http_get(address_and_path: &str) -> String {
     stream.read_to_string(&mut response).await.unwrap();
     response
 }
+
+#[cfg(feature = "otel")]
+#[test]
+#[ignore = "needs the Go fixture"]
+fn rust_open_parents_the_go_handler_span() {
+    use opentelemetry::propagation::{Extractor, TextMapPropagator};
+    use opentelemetry::trace::{TraceContextExt, TracerProvider};
+    use opentelemetry_sdk::propagation::TraceContextPropagator;
+    use tracing::Instrument;
+    use tracing_opentelemetry::OpenTelemetrySpanExt;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    struct Headers(Metadata);
+    impl Extractor for Headers {
+        fn get(&self, key: &str) -> Option<&str> {
+            self.0.get(key).map(String::as_str)
+        }
+        fn keys(&self) -> Vec<&str> {
+            self.0.keys().map(String::as_str).collect()
+        }
+    }
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::trace::{SdkTracerProvider, Span, SpanData, SpanProcessor};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Clone, Default)]
+    struct Collected(Arc<Mutex<Vec<SpanData>>>);
+    impl SpanProcessor for Collected {
+        fn on_start(&self, _: &mut Span, _: &opentelemetry::Context) {}
+        fn on_end(&self, span: SpanData) {
+            self.0.lock().unwrap().push(span);
+        }
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+        fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
+            Ok(())
+        }
+    }
+    let collected = Collected::default();
+    let sdk = SdkTracerProvider::builder().with_span_processor(collected.clone()).build();
+    let subscriber =
+        tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(sdk.tracer("test")));
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    {
+        let kernel = tracing::info_span!("kernel");
+        let parent = TraceContextPropagator::new().extract_with_context(
+            &opentelemetry::Context::new(),
+            &Headers(Metadata::from([
+                ("traceparent".into(), "00-00000000000000000000000000000123-0000000000000456-01".into()),
+                ("tracestate".into(), "test=interop".into()),
+            ])),
+        );
+        kernel.set_parent(parent).unwrap();
+        let context = kernel.context();
+        let kernel_span = context.span().span_context().span_id().to_string();
+        let go_parent = local(
+            with_channel(async |channel, _, _| {
+                let options = CallOptions {
+                    headers: Metadata::from([("x-test".into(), "rust-otel".into())]),
+                    ..CallOptions::default()
+                };
+                let rpc = channel.invoke::<Unary>(Some(UnaryRequest { name: "trace".into() }), options);
+                assert_eq!(rpc.result().await.unwrap().greeting, "hello trace");
+                let headers = rpc.headers();
+                assert_eq!(headers["x-otel-trace"], "00000000000000000000000000000123");
+                assert_eq!(headers["x-otel-tracestate"], "test=interop");
+                assert_ne!(headers["x-otel-parent"], "0000000000000000");
+                assert_ne!(headers["x-otel-parent"], kernel_span);
+                assert_ne!(headers["x-otel-parent"], headers["x-otel-span"]);
+                headers["x-otel-parent"].clone()
+            })
+            .instrument(kernel),
+        );
+        let finished = collected.0.lock().unwrap();
+        let sender = finished
+            .iter()
+            .find(|span| span.name == "wsrpc.call" && span.parent_span_id.to_string() == kernel_span)
+            .unwrap();
+        assert_eq!(sender.parent_span_id.to_string(), kernel_span);
+        assert_eq!(sender.span_context.span_id().to_string(), go_parent);
+    }
+}

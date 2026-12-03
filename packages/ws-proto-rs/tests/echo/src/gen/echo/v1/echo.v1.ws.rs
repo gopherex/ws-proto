@@ -87,9 +87,12 @@ pub mod echo_service_ws {
                         ::std::sync::Arc::new(move |call| {
                             let server = ::std::sync::Arc::clone(&server);
                             spawn(
-                                ::std::boxed::Box::pin(async move {
-                                    server.unary(::ws_proto::server::Typed::new(call)).await;
-                                }),
+                                ::std::boxed::Box::pin(
+                                    call
+                                        .instrument(move |call| async move {
+                                            server.unary(::ws_proto::server::Typed::new(call)).await;
+                                        }),
+                                ),
                             );
                         }),
                     );
@@ -105,11 +108,14 @@ pub mod echo_service_ws {
                         ::std::sync::Arc::new(move |call| {
                             let server = ::std::sync::Arc::clone(&server);
                             spawn(
-                                ::std::boxed::Box::pin(async move {
-                                    server
-                                        .server_stream(::ws_proto::server::Typed::new(call))
-                                        .await;
-                                }),
+                                ::std::boxed::Box::pin(
+                                    call
+                                        .instrument(move |call| async move {
+                                            server
+                                                .server_stream(::ws_proto::server::Typed::new(call))
+                                                .await;
+                                        }),
+                                ),
                             );
                         }),
                     );
@@ -125,11 +131,14 @@ pub mod echo_service_ws {
                         ::std::sync::Arc::new(move |call| {
                             let server = ::std::sync::Arc::clone(&server);
                             spawn(
-                                ::std::boxed::Box::pin(async move {
-                                    server
-                                        .client_stream(::ws_proto::server::Typed::new(call))
-                                        .await;
-                                }),
+                                ::std::boxed::Box::pin(
+                                    call
+                                        .instrument(move |call| async move {
+                                            server
+                                                .client_stream(::ws_proto::server::Typed::new(call))
+                                                .await;
+                                        }),
+                                ),
                             );
                         }),
                     );
@@ -145,9 +154,12 @@ pub mod echo_service_ws {
                         ::std::sync::Arc::new(move |call| {
                             let server = ::std::sync::Arc::clone(&server);
                             spawn(
-                                ::std::boxed::Box::pin(async move {
-                                    server.bidi(::ws_proto::server::Typed::new(call)).await;
-                                }),
+                                ::std::boxed::Box::pin(
+                                    call
+                                        .instrument(move |call| async move {
+                                            server.bidi(::ws_proto::server::Typed::new(call)).await;
+                                        }),
+                                ),
                             );
                         }),
                     );

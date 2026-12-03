@@ -8,17 +8,20 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use prost::Message;
+use tracing::Instrument;
 
 use crate::session::Transmit;
+use crate::telemetry::{Deferred, Observation, Observed, Side, lock};
 use crate::transport::{Frame, Kind};
 use crate::wakers::Wakers;
-use crate::{Code, Instant, Limits, Metadata, MethodKind, SUBPROTOCOL, Status, TIMEOUT_HEADER, frame, lock};
+use crate::{Code, Instant, Limits, Metadata, MethodKind, SUBPROTOCOL, Status, TIMEOUT_HEADER, frame};
 
 /// Receives every call of one method. It runs inside `receive`, so it only hands the call to a task.
 pub type Handler = Arc<dyn Fn(ServerCall) + Send + Sync>;
 
 #[derive(Debug)]
 struct Inbound {
+    observation: Option<Observation>,
     wire_id: u32,
     live: bool,
     kind: MethodKind,
@@ -48,6 +51,7 @@ impl Inbound {
 }
 
 struct ServerConn {
+    telemetry: Deferred,
     methods: HashMap<String, (MethodKind, Handler)>,
     limits: Limits,
     open: bool,
@@ -75,6 +79,22 @@ fn parse_timeout(headers: &Metadata) -> Option<Duration> {
     (ms > 0).then(|| Duration::from_millis(ms))
 }
 
+struct Accepted {
+    handler: Handler,
+    id: u64,
+    method: String,
+    kind: MethodKind,
+    headers: Metadata,
+}
+
+impl Observed for ServerConn {
+    const SIDE: Side = Side::Server;
+
+    fn deferred(&mut self) -> &mut Deferred {
+        &mut self.telemetry
+    }
+}
+
 impl ServerConn {
     fn transmit(&mut self, envelope: &Frame) -> bool {
         if !self.open {
@@ -82,6 +102,7 @@ impl ServerConn {
         }
         let bytes = Bytes::from(envelope.encode_to_vec());
         if bytes.len() > self.limits.max_transmit_bytes.saturating_sub(self.out_bytes) {
+            self.telemetry.overflows += 1;
             self.stop(&Status::new(Code::Unavailable, "transmit backlog full"));
             return false;
         }
@@ -107,6 +128,9 @@ impl ServerConn {
         }
         let Some(stream) = self.calls.get_mut(&call) else { return };
         stream.live = false;
+        if let Some(observation) = stream.observation.take() {
+            self.telemetry.completed.push((observation, status.code));
+        }
         stream.terminal = Some(status);
         stream.ending = None;
         stream.responses.clear();
@@ -167,7 +191,7 @@ impl ServerConn {
         }
     }
 
-    fn accept(&mut self, envelope: Frame, now: Instant) -> Option<(Handler, u64)> {
+    fn accept(&mut self, envelope: Frame, now: Instant) -> Option<Accepted> {
         let wire_id = envelope.stream_id;
         if wire_id == 0 {
             return None;
@@ -190,9 +214,11 @@ impl ServerConn {
         let deadline = parse_timeout(&envelope.headers).map(|timeout| now.saturating_add(timeout));
         let call = self.next_call;
         self.next_call += 1;
+        let accepted = Accepted { handler, id: call, method: envelope.method, kind, headers: envelope.headers.clone() };
         self.calls.insert(
             call,
             Inbound {
+                observation: None,
                 wire_id,
                 live: true,
                 kind,
@@ -216,10 +242,10 @@ impl ServerConn {
             },
         );
         self.wire.insert(wire_id, call);
-        Some((handler, call))
+        Some(accepted)
     }
 
-    fn receive(&mut self, envelope: Frame, now: Instant) -> Option<(Handler, u64)> {
+    fn receive(&mut self, envelope: Frame, now: Instant) -> Option<Accepted> {
         if envelope.kind == Kind::Open as i32 {
             return self.accept(envelope, now);
         }
@@ -237,6 +263,7 @@ impl ServerConn {
                     return None;
                 }
                 if stream.queued_in >= initial_window || (max_queued != 0 && stream.requests.len() >= max_queued) {
+                    self.telemetry.overflows += 1;
                     self.abort(call, Status::new(Code::ResourceExhausted, "request backlog full"));
                     return None;
                 }
@@ -281,6 +308,7 @@ impl ServerSession {
     pub fn new(limits: Limits) -> Self {
         Self {
             conn: Arc::new(Mutex::new(ServerConn {
+                telemetry: Deferred::default(),
                 methods: HashMap::new(),
                 limits: limits.normalized(),
                 open: false,
@@ -338,15 +366,30 @@ impl ServerSession {
                 return;
             }
             if conn.limits.max_frame_bytes != 0 && message.len() > conn.limits.max_frame_bytes {
+                conn.telemetry.overflows += 1;
                 conn.stop(&Status::new(Code::ResourceExhausted, "incoming frame too large"));
                 return;
             }
             let Ok(envelope) = Frame::decode(message) else { return };
             conn.receive(envelope, now)
         };
-        if let Some((handler, call)) = accepted {
-            handler(ServerCall { conn: Arc::clone(&self.conn), id: call, finished: false });
+        let Some(accepted) = accepted else { return };
+        let observation = Observation::start(Side::Server, &accepted.method, accepted.kind, &accepted.headers);
+        let span = observation.span();
+        let completed = match lock(&self.conn).calls.get_mut(&accepted.id) {
+            Some(stream) if stream.terminal.is_none() => {
+                stream.observation = Some(observation);
+                None
+            }
+            Some(stream) => Some((observation, stream.terminal.as_ref().map_or(Code::Unknown, |s| s.code))),
+            None => Some((observation, Code::Cancelled)),
+        };
+        if let Some((observation, code)) = completed {
+            observation.finish(code);
         }
+        span.in_scope(|| {
+            (accepted.handler)(ServerCall { conn: Arc::clone(&self.conn), id: accepted.id, finished: false });
+        });
     }
 
     pub fn expire(&self, now: Instant) {
@@ -408,6 +451,20 @@ pub struct ServerCall {
 }
 
 impl ServerCall {
+    /// Runs an async handler inside this call's span on every poll.
+    pub fn instrument<F, Fut>(self, handler: F) -> impl Future<Output = Fut::Output>
+    where
+        F: FnOnce(Self) -> Fut,
+        Fut: Future,
+    {
+        let span = lock(&self.conn)
+            .calls
+            .get(&self.id)
+            .and_then(|s| s.observation.as_ref())
+            .map_or_else(tracing::Span::none, Observation::span);
+        handler(self).instrument(span)
+    }
+
     fn with<R>(&self, f: impl FnOnce(&Inbound) -> R) -> Option<R> {
         lock(&self.conn).calls.get(&self.id).map(f)
     }
@@ -519,6 +576,7 @@ impl ServerCall {
         let backlog = stream.credit <= 0
             && message.len() > limits.max_send_buffer - stream.queued_out.min(limits.max_send_buffer);
         if backlog || (limits.max_queued_messages != 0 && stream.responses.len() >= limits.max_queued_messages) {
+            conn.telemetry.overflows += 1;
             let status = Status::new(Code::ResourceExhausted, "response backlog full");
             conn.abort(self.id, status.clone());
             return Err(status);

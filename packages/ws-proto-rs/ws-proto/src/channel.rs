@@ -17,6 +17,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use bytes::Bytes;
+use tracing::Instrument;
+
+use crate::telemetry::{self, Observation, Side};
 use futures::future::{Either, LocalBoxFuture, select};
 use futures::task::{LocalSpawn, LocalSpawnExt};
 use prost::Message;
@@ -340,9 +343,16 @@ impl<H: Hook> Channel<H> {
         path: Cow<'static, str>,
         kind: MethodKind,
         first: Option<Bytes>,
-        options: CallOptions,
+        mut options: CallOptions,
         decoder: Option<Decoder>,
     ) -> RawRpc {
+        let method = match &path {
+            Cow::Borrowed(method) => *method,
+            Cow::Owned(_) => "unknown",
+        };
+        let observation = Observation::start(Side::Client, method, kind, &options.headers);
+        let span = observation.span();
+        telemetry::inject(&span, &mut options.headers);
         let expired = options.deadline.is_some_and(|deadline| deadline <= self.inner.timer.now());
         let cancellation = options.cancellation.clone();
         let state = Rc::new(State {
@@ -352,6 +362,7 @@ impl<H: Hook> Channel<H> {
             cancellation: cancellation.clone(),
             stop: CancelSource::new(),
             hook_data: H::CallState::default(),
+            observation: RefCell::new(Some(observation)),
             shared: RefCell::new(Shared::new(options, !H::RETRIES)),
         });
         if expired {
@@ -362,7 +373,7 @@ impl<H: Hook> Channel<H> {
             state.cancel(Status::new(Code::Cancelled, "cancelled"));
             return RawRpc { machine: state, kind };
         }
-        let task = supervise(Rc::clone(&state), first);
+        let task = supervise(Rc::clone(&state), first).instrument(span);
         if self.inner.spawner.spawn_local(task).is_err() {
             state.cancel(Status::new(Code::Unavailable, "executor shut down"));
         }
@@ -504,6 +515,7 @@ struct State<H: Hook> {
     cancellation: Cancel,
     stop: CancelSource,
     hook_data: H::CallState,
+    observation: RefCell<Option<Observation>>,
     shared: RefCell<Shared>,
 }
 
@@ -565,10 +577,17 @@ impl<H: Hook> State<H> {
     }
 
     fn publish_terminal(&self, status: Status) {
-        let mut shared = self.shared.borrow_mut();
-        shared.terminal = Some(status);
-        shared.leading = true;
-        shared.notify();
+        let code = status.code;
+        {
+            let mut shared = self.shared.borrow_mut();
+            shared.terminal = Some(status);
+            shared.leading = true;
+            shared.notify();
+        }
+        let observation = self.observation.borrow_mut().take();
+        if let Some(observation) = observation {
+            observation.finish(code);
+        }
     }
 
     fn accept_response(&self, call: &Call) {
@@ -645,6 +664,8 @@ impl<H: Hook> State<H> {
             shared.responses.clear();
         }
         if shared.max_responses != 0 && shared.responses.len() >= shared.max_responses {
+            drop(shared);
+            Side::Client.overflow(1);
             return Err(Status::new(Code::ResourceExhausted, "intercepted response backlog full"));
         }
         shared.responses.push_back(response);

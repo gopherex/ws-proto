@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gopherex/ws-proto/transport"
+	"github.com/gopherex/xtrace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 )
@@ -52,7 +53,8 @@ type Mux struct {
 
 	// stats observes server transport events; nil on clients and when the
 	// operator installed none (every dispatch helper is nil-safe).
-	stats *ServerStats
+	stats     *ServerStats
+	telemetry telemetry
 
 	// closed records a deliberate user Close so the conn-loss path can
 	// distinguish an intentional shutdown (codes.Canceled, "transport closed")
@@ -86,6 +88,7 @@ func newMuxConfig(ctx context.Context, conn FrameConn, onOpen func(*Stream), rec
 		initialWindow: initialWindow,
 		maxStreams:    maxStreams,
 		stats:         stats,
+		telemetry:     newTelemetry(xtrace.New(telemetryScope)),
 		ctrlCh:        make(chan *transport.Frame, ctrlBufferSize),
 		writeCh:       make(chan writeRequest),
 		readDone:      make(chan struct{}),
@@ -249,10 +252,12 @@ func (m *Mux) newClientStream(ctx context.Context, method string, headers map[st
 		}
 	}
 	id := atomic.AddUint32(&m.nextID, 2) - 2 // 1,3,5,...
-	s := newStream(ctx, m, id, method, m.initialWindow)
+	s := m.observedStream(ctx, id, method, false)
+	headers = injectTrace(s.ctx, headers)
 	m.mu.Lock()
 	if st := m.ending; st != nil {
 		m.mu.Unlock()
+		s.failWith(st)
 		return nil, st
 	}
 	m.streams[id] = s
@@ -274,8 +279,10 @@ func (m *Mux) newClientStream(ctx context.Context, method string, headers map[st
 			}
 		}
 		if st := m.endStatus(); st != nil {
+			s.failWith(st)
 			return nil, st
 		}
+		s.failWith(err)
 		return nil, err
 	}
 	return s, nil
@@ -366,7 +373,7 @@ func (m *Mux) route(f *transport.Frame) {
 				sctx, dcancel = context.WithTimeout(m.ctx, time.Duration(ms)*time.Millisecond)
 			}
 		}
-		s := newStream(sctx, m, f.StreamId, f.Method, m.initialWindow)
+		s := m.observedStream(extractTrace(sctx, f.Headers), f.StreamId, f.Method, true)
 		s.deadlineCancel = dcancel
 		s.header = f.Headers
 		// Checked under the lock closeWithStatus takes, so an OPEN racing the
@@ -456,11 +463,12 @@ func (m *Mux) route(f *transport.Frame) {
 
 func (m *Mux) failAll(err error) {
 	m.mu.Lock()
-	for id, s := range m.streams {
-		s.failWith(err)
-		delete(m.streams, id)
-	}
+	streams := m.streams
+	m.streams = make(map[uint32]*Stream)
 	m.mu.Unlock()
+	for _, s := range streams {
+		s.failWith(err)
+	}
 }
 
 // endStatus is the status the connection ends with, or nil while it does not.

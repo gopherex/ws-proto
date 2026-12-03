@@ -26,7 +26,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26.6"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - uses: actions/setup-node@v4
         with:
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - name: gofmt
         run: |
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -103,7 +103,7 @@ jobs:
       # server, so the Node job needs the Go toolchain too.
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - uses: actions/setup-node@v6
         with:
@@ -126,7 +126,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - name: Test Swift against Go
         run: scripts/with-mobile-server.sh swift test
@@ -142,7 +142,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - uses: actions/setup-java@v6
         with:
@@ -167,7 +167,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - uses: actions/setup-java@v6
         with:
@@ -180,7 +180,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.konan
-          key: konan-${{ runner.os }}-${{ runner.arch }}-2.2.21-v1
+          key: konan-${{ runner.os }}-${{ runner.arch }}-2.4.21-v1
       - name: Test Swift AsyncSequence and cancellation through SKIE
         run: scripts/with-mobile-server.sh scripts/test-kmp-swift.sh
       - name: Link application framework for iOS devices

@@ -1,3 +1,4 @@
+import { context, propagation } from "@opentelemetry/api";
 import { toBinary, fromBinary } from "@bufbuild/protobuf";
 import type { Message } from "@bufbuild/protobuf";
 import { Mux, SUBPROTOCOL, failedStream } from "./mux.js";
@@ -416,7 +417,20 @@ export class WsTransport {
         this.maxSendBuffer,
       );
     }
-    return this.mux.openStream(method, init);
+    const headers = init?.headers;
+    if (Object.keys(headers ?? {}).some((name) => name.toLowerCase() === "traceparent")) {
+      return this.mux.openStream(method, init);
+    }
+    const carrier: Record<string, string> = {};
+    propagation.inject(context.active(), carrier);
+    if (carrier.traceparent === undefined) {
+      return this.mux.openStream(method, init);
+    }
+    const traceHeaders = { ...headers, traceparent: carrier.traceparent };
+    return this.mux.openStream(method, {
+      ...init,
+      headers: carrier.tracestate === undefined ? traceHeaders : { ...traceHeaders, tracestate: carrier.tracestate },
+    });
   }
 
   /**

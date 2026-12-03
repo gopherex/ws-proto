@@ -37,7 +37,7 @@ let package = Package(
 ## Generate and call
 
 Install `protoc` first; protoc 29.3 and SwiftProtobuf 1.39.0 generate the checked-in
-Swift fixtures. Building the RPC generator requires Go 1.25+. Build Apple's
+Swift fixtures. Building the RPC generator requires Go 1.26+. Build Apple's
 message generator with the same SwiftProtobuf version as the runtime:
 
 ```sh
@@ -145,3 +145,12 @@ The generated `transport.pb.swift` comes from `transport/transport.proto` and
 `echo.pb.swift` in tests comes from `example/proto/echo/v1/echo.proto`. Regenerate
 with SwiftProtobuf 1.39.0 `protoc-gen-swift`, using `Visibility=Public` for
 the transport target. Do not edit generated files.
+
+## Trace context
+
+Explicit `traceparent` and `tracestate` in call headers go into OPEN unchanged.
+For automatic propagation, add `TraceContextInterceptor` to the transport's
+interceptors. Its callback should return the W3C headers from the current
+OpenTelemetry context in the calling coroutine or task. Only those two headers
+are injected; an explicit `traceparent` takes precedence. No SDK is installed
+by the transport.

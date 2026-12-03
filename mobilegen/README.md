@@ -38,7 +38,7 @@ automatically. `--ws-swift_opt=Visibility=Internal` changes client visibility;
 the default is `Public`. Match visibility with the official message generator.
 
 For Kotlin Multiplatform, generate immutable message models with the Square Wire
-5.4.0 Gradle plugin (`kotlin {}` output), then generate RPC clients into a
+7.2.2 Gradle plugin (`kotlin {}` output), then generate RPC clients into a
 Kotlin source directory:
 
 ```sh

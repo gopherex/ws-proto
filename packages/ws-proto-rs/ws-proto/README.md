@@ -48,10 +48,31 @@ Method markers (`echo_service_ws::Unary`) come from `protoc-gen-ws-rs`; message 
   `max_transmit_bytes` for frames the host has not taken yet.
 - Dropping a pending read or write frees its direction; dropping a handle cancels the call.
 
+## Telemetry
+
+`Channel` creates one client span per logical call (including retries); the
+server creates one span per admitted OPEN. Generated server handlers run in
+the call's span. When registering a handwritten async server handler, wrap the
+spawned future with `call.instrument(|call| async move { /* handle call */ })`.
+The lower-level `Session` reports frame overflow, while `Channel` owns the
+logical client RPC span. Using both does not duplicate call spans.
+
+Install the application's global subscriber. With the `otel` feature, use
+`tracing_opentelemetry::layer()` with the application's tracer. `Channel`
+injects W3C context automatically unless OPEN already has a `traceparent`;
+`ServerSession` continues the remote trace. `otel` works on browser wasm and
+does not pull in Tokio or sockets. It does not install an SDK or exporter.
+
+For metrics, add `tracing_opentelemetry::MetricsLayer` using the application
+meter provider and keep INFO events at the `ws_proto::metrics` target enabled.
+The instruments are `wsrpc.call.duration` (seconds), `wsrpc.calls` (by final
+status), `wsrpc.open_streams` (gauge), and `wsrpc.frame_overflow` (counter).
+Telemetry timing reads a monotonic clock; protocol timers still belong to the host.
+
 ## Test
 
 ```bash
 cargo test --workspace --all-features                       # unit, loopback, generated echo
-../../scripts/with-mobile-server.sh cargo test -p ws-proto-echo --test interop -- --include-ignored   # against Go
-cargo build -p ws-proto-echo --lib --target wasm32-unknown-unknown
+../../scripts/with-mobile-server.sh cargo test -p ws-proto-echo --features otel --test interop -- --include-ignored   # against Go
+cargo build -p ws-proto-echo --lib --features otel --target wasm32-unknown-unknown
 ```

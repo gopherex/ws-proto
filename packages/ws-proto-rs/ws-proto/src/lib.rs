@@ -2,8 +2,8 @@
 //!
 //! The runtime is sans-IO. [`Session`] (client) and [`server::ServerSession`] are state machines: the host feeds
 //! them the socket's events (`opened`, `receive`, `disconnected`), drains the frames they produce
-//! ([`Session::poll_transmit`]) and drives deadlines with `expire(now)`. Nothing here owns a socket, a thread, a
-//! clock or a runtime, so the same code runs on native targets and on `wasm32-unknown-unknown`.
+//! ([`Session::poll_transmit`]) and drives deadlines with `expire(now)`. The protocol owns no socket, thread,
+//! clock or runtime, so the same code runs on native targets and on `wasm32-unknown-unknown`.
 //!
 //! [`channel::Channel`] is the async client on top: one call machine for every method, interceptor hooks, retries
 //! before commit and typed handles. `protoc-gen-ws-rs` emits typed clients and servers over it.
@@ -14,6 +14,7 @@ mod failure;
 pub mod server;
 mod session;
 mod status;
+mod telemetry;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod time;

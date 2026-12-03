@@ -63,7 +63,10 @@ test-rs:
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	cargo test --workspace --all-features
 	cargo build -p ws-proto-echo --lib --target wasm32-unknown-unknown
-	../../scripts/with-mobile-server.sh cargo test -p ws-proto-echo --test interop -- --include-ignored
+	cargo build -p ws-proto-echo --lib --features otel --target wasm32-unknown-unknown
+	tree="$$(cargo tree -p ws-proto-echo --features otel --target wasm32-unknown-unknown -e normal)"
+	if grep -E ' (tokio|mio|socket2) v' <<< "$$tree"; then exit 1; fi
+	../../scripts/with-mobile-server.sh cargo test -p ws-proto-echo --features otel --test interop -- --include-ignored
 
 test-swift:
 	scripts/with-mobile-server.sh swift test

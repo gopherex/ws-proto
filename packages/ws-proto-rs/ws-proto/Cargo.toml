@@ -13,6 +13,7 @@ categories = ["network-programming", "web-programming::websocket"]
 
 [features]
 testing = []
+otel = ["dep:getrandom", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
 tokio = ["dep:tokio", "dep:tokio-tungstenite"]
 
 [dependencies]
@@ -20,10 +21,20 @@ bytes.workspace = true
 futures.workspace = true
 prost.workspace = true
 ws-proto-frame.workspace = true
+tracing = "0.1"
+web-time = "1"
+opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", optional = true, default-features = false, features = ["trace"] }
+tracing-opentelemetry = { version = "0.34", optional = true, default-features = false }
 tokio = { workspace = true, optional = true, features = ["rt", "time", "macros"] }
 tokio-tungstenite = { workspace = true, optional = true }
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+# The OTel SDK generates trace/span IDs via rand 0.9 / getrandom 0.3.
+getrandom = { version = "0.3.4", features = ["wasm_js"], optional = true }
+
 [dev-dependencies]
+tracing-subscriber = "0.3"
 tokio = { workspace = true, features = ["rt", "macros", "time", "test-util", "net"] }
 futures = { workspace = true, features = ["executor"] }
 ws-proto = { path = ".", features = ["testing"] }

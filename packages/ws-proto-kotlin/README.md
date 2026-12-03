@@ -60,14 +60,14 @@ target to JVM 17; the library's Android consumer uses minSdk 26.
 
 ## Generate and call
 
-Use Kotlin 2.2.21, Wire 5.4.0 and protoc 36.2. Wire generates the shared
+Use Kotlin 2.4.21, Wire 7.2.2 and protoc 36.2. Wire generates the shared
 protobuf models; `protoc-gen-ws-kotlin` generates RPC clients using their adapters.
 Apply Wire to your Kotlin Multiplatform module:
 
 ```kotlin
 plugins {
-    kotlin("multiplatform") version "2.2.21"
-    id("com.squareup.wire") version "5.4.0"
+    kotlin("multiplatform") version "2.4.21"
+    id("com.squareup.wire") version "7.2.2"
 }
 wire {
     sourcePath { srcDir("src/commonMain/proto") }
@@ -96,7 +96,7 @@ do not affect Wire's Kotlin names. Protobuf message names that are Kotlin hard
 keywords are rejected because Wire emits invalid copy constructors for them.
 Keyword package segments, field names and RPC methods remain supported.
 
-For Swift use of a KMP framework, apply SKIE 0.10.7 in the consuming framework
+For Swift use of a KMP framework, apply SKIE 0.10.16 in the consuming framework
 module to bridge suspend functions and Flow. The library publishes Kotlin klibs;
 [tests/kmp-consumer](../../tests/kmp-consumer) demonstrates an application framework with a Swift-facing
 facade. The separate `packages/ws-proto-swift` client remains available for
@@ -211,3 +211,12 @@ the workspace version with a `-SNAPSHOT` suffix. GitHub Actions supplies
 `GITHUB_ACTOR` and `GITHUB_TOKEN` for `publish`. Publish from macOS so all Apple
 klibs and the JVM variant are available together. The root KMP coordinate carries
 Gradle metadata selecting `ws-proto-kotlin-jvm` or the appropriate Apple artifact.
+
+## Trace context
+
+Explicit `traceparent` and `tracestate` in call headers go into OPEN unchanged.
+For automatic propagation, add `TraceContextInterceptor` to the transport's
+interceptors. Its callback should return the W3C headers from the current
+OpenTelemetry context in the calling coroutine or task. Only those two headers
+are injected; an explicit `traceparent` takes precedence. No SDK is installed
+by the transport.

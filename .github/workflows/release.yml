@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - name: Build protoc plugins
         run: |
@@ -107,7 +107,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - uses: actions/setup-java@v6
         with:
@@ -120,7 +120,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.konan
-          key: konan-${{ runner.os }}-${{ runner.arch }}-2.2.21-v1
+          key: konan-${{ runner.os }}-${{ runner.arch }}-2.4.21-v1
       - name: Publish all Kotlin Multiplatform targets to GitHub Packages
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -210,7 +210,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.27.4"
           cache-dependency-path: go.sum
       - uses: actions/setup-java@v6
         with:
@@ -228,7 +228,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.konan
-          key: konan-${{ runner.os }}-${{ runner.arch }}-2.2.21-v1
+          key: konan-${{ runner.os }}-${{ runner.arch }}-2.4.21-v1
       - name: Install published KMP package and test Swift consumer
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -15,6 +15,9 @@ import (
 
 	echov1 "github.com/gopherex/ws-proto/example/proto/echo/v1"
 	"github.com/gopherex/ws-proto/wsrpc"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -22,6 +25,7 @@ import (
 )
 
 func main() {
+	otel.SetTracerProvider(sdktrace.NewTracerProvider())
 	addr := os.Getenv("WS_PROTO_TEST_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:8910"
@@ -96,9 +100,17 @@ func (p *cancellationProbes) serveHTTP(w http.ResponseWriter, r *http.Request) {
 func withMetadata(next wsrpc.Handler) wsrpc.Handler {
 	return func(ctx context.Context, stream *wsrpc.Stream) error {
 		stream.SetTrailer(map[string]string{"x-trailer": "done"})
-		if err := stream.SendHeader(map[string]string{
-			"x-header": "ready", "x-echo": stream.Header()["x-test"],
-		}); err != nil {
+		headers := map[string]string{"x-header": "ready", "x-echo": stream.Header()["x-test"]}
+		if stream.Header()["x-test"] == "rust-otel" {
+			switch span := trace.SpanFromContext(ctx).(type) {
+			case sdktrace.ReadOnlySpan:
+				headers["x-otel-trace"] = span.SpanContext().TraceID().String()
+				headers["x-otel-span"] = span.SpanContext().SpanID().String()
+				headers["x-otel-parent"] = span.Parent().SpanID().String()
+				headers["x-otel-tracestate"] = span.Parent().TraceState().String()
+			}
+		}
+		if err := stream.SendHeader(headers); err != nil {
 			return err
 		}
 		return next(ctx, stream)

@@ -6,11 +6,10 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use prost::Message;
 
+use crate::telemetry::{Deferred, Observed, Side, lock};
 use crate::transport::{Frame, Kind};
 use crate::wakers::Wakers;
-use crate::{
-    Code, Instant, Limits, Metadata, MethodKind, SUBPROTOCOL, Status, TIMEOUT_HEADER, frame, lock, remaining_ms,
-};
+use crate::{Code, Instant, Limits, Metadata, MethodKind, SUBPROTOCOL, Status, TIMEOUT_HEADER, frame, remaining_ms};
 
 /// How a session ended. `retryable` is set when the transport went away, not when the peer refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +108,7 @@ impl Stream {
 
 #[derive(Debug)]
 struct Conn {
+    telemetry: Deferred,
     limits: Limits,
     open: bool,
     end: Option<SessionEnd>,
@@ -135,9 +135,18 @@ fn status_frame(wire_id: u32, kind: Kind, status: &Status) -> Frame {
     Frame { status: Some(status.to_proto()), ..frame(wire_id, kind) }
 }
 
+impl Observed for Conn {
+    const SIDE: Side = Side::Client;
+
+    fn deferred(&mut self) -> &mut Deferred {
+        &mut self.telemetry
+    }
+}
+
 impl Conn {
     fn new(limits: Limits) -> Self {
         Self {
+            telemetry: Deferred::default(),
             limits: limits.normalized(),
             open: false,
             end: None,
@@ -184,6 +193,7 @@ impl Conn {
         if bytes <= self.limits.max_preopen_bytes.saturating_sub(used) {
             return true;
         }
+        self.telemetry.overflows += 1;
         self.stop(&Status::new(Code::Unavailable, "send buffer overflow before connect"), false);
         false
     }
@@ -195,6 +205,7 @@ impl Conn {
         if self.open {
             let bytes = Bytes::from(envelope.encode_to_vec());
             if bytes.len() > self.limits.max_transmit_bytes.saturating_sub(self.out_bytes) {
+                self.telemetry.overflows += 1;
                 self.stop(&Status::new(Code::Unavailable, "transmit backlog full"), true);
                 return false;
             }
@@ -375,6 +386,7 @@ impl Conn {
             return;
         }
         if self.limits.max_frame_bytes != 0 && message.len() > self.limits.max_frame_bytes {
+            self.telemetry.overflows += 1;
             self.stop(&Status::new(Code::ResourceExhausted, "incoming frame too large"), false);
             return;
         }
@@ -420,6 +432,7 @@ impl Conn {
                     return;
                 }
                 if stream.incoming_bytes >= initial_window || (max_queued != 0 && stream.incoming.len() >= max_queued) {
+                    self.telemetry.overflows += 1;
                     self.reset(call, Status::new(Code::ResourceExhausted, "receive backlog full"));
                     return;
                 }
@@ -473,6 +486,7 @@ impl Conn {
         let backlog = stream.credit <= 0
             && payload.len() > limits.max_send_buffer - stream.outgoing_bytes.min(limits.max_send_buffer);
         if backlog || (limits.max_queued_messages != 0 && stream.outgoing.len() >= limits.max_queued_messages) {
+            self.telemetry.overflows += 1;
             let status = Status::new(Code::ResourceExhausted, "send backlog full");
             self.reset(call, status.clone());
             return Err(status);

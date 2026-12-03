@@ -1,3 +1,4 @@
+import { propagation } from "@opentelemetry/api";
 import { describe, it, expect, afterEach } from "vitest";
 import {
   WsTransport,
@@ -24,6 +25,34 @@ describe("WsTransport over FakeSocket", () => {
     expect(open!.streamId).toBe(1);
     expect(open!.method).toBe("/pkg.Svc/Unary");
     expect(open!.headers["auth"]).toBe("token");
+  });
+
+  it("injects only trace context into OPEN and preserves explicit trace headers", async () => {
+    const sock = new FakeSocket();
+    const transport = WsTransport.fromSocket(sock);
+    const automatic = "00-00000000000000000000000000000123-0000000000000123-01";
+    const explicit = "00-00000000000000000000000000000456-0000000000000456-01";
+    propagation.setGlobalPropagator({
+      inject: (_context, carrier, setter) => {
+        setter.set(carrier, "traceparent", automatic);
+        setter.set(carrier, "tracestate", "vendor=test");
+        setter.set(carrier, "baggage", "not=propagated");
+      },
+      extract: (context) => context,
+      fields: () => ["traceparent", "tracestate", "baggage"],
+    });
+    try {
+      transport.openStream("/s/Auto", { headers: { app: "value" } });
+      transport.openStream("/s/Explicit", { headers: { TraceParent: explicit, tracestate: "vendor=explicit" } });
+      await tick();
+      expect(sock.sent.filter((f) => f.kind === Kind.KIND_OPEN).map((f) => f.headers)).toEqual([
+        { app: "value", traceparent: automatic, tracestate: "vendor=test" },
+        { TraceParent: explicit, tracestate: "vendor=explicit" },
+      ]);
+    } finally {
+      transport.close();
+      propagation.disable();
+    }
   });
 
   it("allocates monotonic odd stream ids", async () => {

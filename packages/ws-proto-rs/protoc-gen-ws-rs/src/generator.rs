@@ -193,9 +193,9 @@ fn gen_server(svc: &str, methods: &[Method]) -> TokenStream {
                     <#marker as ::ws_proto::Method>::KIND,
                     ::std::sync::Arc::new(move |call| {
                         let server = ::std::sync::Arc::clone(&server);
-                        spawn(::std::boxed::Box::pin(async move {
+                        spawn(::std::boxed::Box::pin(call.instrument(move |call| async move {
                             server.#fn_name(::ws_proto::server::Typed::new(call)).await;
-                        }));
+                        })));
                     }),
                 );
             }

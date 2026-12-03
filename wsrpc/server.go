@@ -166,6 +166,8 @@ func (s *Server) serveStream(stream *Stream) {
 	s.mu.RUnlock()
 	if h == nil {
 		h = s.cfg.unknownHandler
+	} else {
+		stream.observeRegisteredMethod()
 	}
 	if h == nil {
 		_ = stream.end(&Status{Code: codes.Unimplemented, Message: "unknown method " + stream.method}, nil)

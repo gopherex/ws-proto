@@ -177,7 +177,7 @@ The Kotlin API replaces the Java-lite models from 1.10.0. Regenerate Kotlin
 messages with Wire and clients with the matching RPC generator; the Go,
 TypeScript and standalone Swift APIs keep their existing wire protocol.
 
-Install matching RPC generators with Go 1.25+:
+Install matching RPC generators with Go 1.26+:
 
 ```sh
 go install github.com/gopherex/ws-proto/cmd/protoc-gen-ws-swift@v1.11.0
@@ -194,16 +194,38 @@ Prebuilt generators are also available in
 
 ```toml
 # Cargo.toml
-ws-proto = { git = "https://github.com/gopherex/ws-proto", tag = "v1.16.0" }            # features: tokio, testing
+ws-proto = { git = "https://github.com/gopherex/ws-proto", tag = "v1.17.0" }            # features: otel, tokio, testing
 ```
 
 ```bash
-cargo install --git https://github.com/gopherex/ws-proto --tag v1.16.0 --locked protoc-gen-ws-rs
+cargo install --git https://github.com/gopherex/ws-proto --tag v1.17.0 --locked protoc-gen-ws-rs
 ```
 
 The runtime is sans-IO and builds for `wasm32-unknown-unknown`; the `tokio` feature drives a session over
 `tokio-tungstenite`. Details: [packages/ws-proto-rs/ws-proto](packages/ws-proto-rs/ws-proto/README.md), generator:
 [packages/ws-proto-rs/protoc-gen-ws-rs](packages/ws-proto-rs/protoc-gen-ws-rs/README.md).
+
+## Trace context and metrics
+
+`wsrpc.v1` carries W3C `traceparent` and `tracestate` as OPEN metadata. Explicit
+request headers take precedence. A server extracts the per-call context rather
+than parenting all RPCs to the WebSocket handshake. No protocol change is needed.
+
+- **Go (1.26+)** uses the application's OTel tracer and meter providers through
+  xtrace. The client and server emit call spans and `wsrpc.call.duration` (seconds),
+  `wsrpc.calls` (by final status) and `wsrpc.open_streams` (up/down count). Do not
+  add a middleware that extracts the same OPEN context and starts a second server span.
+- **Rust** emits `tracing` spans and metrics without an SDK. Enable `otel` to
+  connect those spans to W3C propagation. See the [Rust setup](packages/ws-proto-rs/ws-proto/README.md#telemetry).
+- **TypeScript** injects from the host's active `@opentelemetry/api` context using
+  its configured W3C propagator. It sends only W3C trace context, not baggage.
+- **Kotlin and Swift** preserve supplied OPEN metadata. Install the package's
+  `TraceContextInterceptor` with a callback to the host SDK's W3C propagator to
+  inject its active context. It runs in the calling coroutine/task and does not
+  initialize a second SDK.
+
+Metrics have bounded labels (side and status); no stream IDs, payloads, raw
+error messages or user metadata enter metrics or spans.
 
 ## Define your service
 

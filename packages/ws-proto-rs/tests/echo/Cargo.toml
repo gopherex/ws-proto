@@ -7,11 +7,19 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+otel = ["ws-proto/otel"]
+
 [dependencies]
 prost.workspace = true
 ws-proto.workspace = true
 
 [dev-dependencies]
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+tracing-opentelemetry = { version = "0.34", default-features = false }
 futures = { workspace = true, features = ["executor"] }
 tokio = { workspace = true, features = ["rt", "macros", "time", "net", "io-util"] }
 ws-proto = { workspace = true, features = ["testing", "tokio"] }

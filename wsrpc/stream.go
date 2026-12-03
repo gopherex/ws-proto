@@ -14,11 +14,13 @@ import (
 // Stream is one multiplexed RPC. It is untyped: callers pass proto.Message.
 // Generated code (Plan 2) wraps this in typed Send/Recv methods.
 type Stream struct {
-	id     uint32
-	method string
-	mux    *Mux
-	ctx    context.Context
-	cancel context.CancelFunc
+	id              uint32
+	method          string
+	mux             *Mux
+	ctx             context.Context
+	cancel          context.CancelFunc
+	observation     *callObservation
+	stopObservation func() bool
 
 	// deadlineCancel releases the timeout context derived from a caller's
 	// ws-timeout-ms header (server side); nil when no per-stream deadline.
@@ -91,6 +93,26 @@ func newStream(ctx context.Context, mux *Mux, id uint32, method string, initialW
 	}
 	s.sendCond = sync.NewCond(&s.mu)
 	return s
+}
+
+func (m *Mux) observedStream(ctx context.Context, id uint32, method string, server bool) *Stream {
+	ctx, observation := m.telemetry.start(ctx, server)
+	s := newStream(ctx, m, id, method, m.initialWindow)
+	if observation == nil {
+		return s
+	}
+	s.observation = observation
+	s.stopObservation = context.AfterFunc(s.ctx, func() {
+		observation.finish(FromError(s.ctx.Err()).Code)
+	})
+	return s
+}
+
+func (s *Stream) observeEnd(code codes.Code) {
+	if s.observation != nil {
+		s.stopObservation()
+		s.observation.finish(code)
+	}
 }
 
 // Context returns the stream context, cancelled on end/RST. On the server it
@@ -536,9 +558,15 @@ func (s *Stream) applyEnd(f *transport.Frame) *Status {
 // the stream. It records the status, wakes a blocked Recv via the terminal
 // signal (with no frame), and cancels the context.
 func (s *Stream) failWith(err error) {
+	st := FromError(err)
 	s.mu.Lock()
-	s.endSt = FromError(err)
+	s.endSt = st
 	s.mu.Unlock()
+	code := codes.OK
+	if st != nil {
+		code = st.Code
+	}
+	s.observeEnd(code)
 	s.wakeSenders()
 	s.endOne.Do(func() { close(s.ended) }) // terminal, frameless
 	s.cancel()
@@ -588,6 +616,7 @@ func (s *Stream) signalEnd(f *transport.Frame) {
 		// Publish the wait predicate under mu, before a sender can enter Wait.
 		close(s.ended)
 		s.mu.Unlock()
+		s.observeEnd(statusFromProto(f.Status).Code)
 		s.wakeSenders()
 		// A reset must interrupt a handler even when it is doing work outside
 		// Recv. The recorded frame still supplies the status to queued readers.

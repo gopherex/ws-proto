@@ -54,10 +54,10 @@
     "@bufbuild/buf": "^1.47.0",
     "@bufbuild/protoc-gen-es": "^2.2.0",
     "@gopherex/ws-proto-transport": "*",
-    "typescript": "^5.6.0",
-    "vitest": "^3.2.6",
-    "ws": "^8.18.0",
-    "@types/ws": "^8.5.0"
+    "@types/ws": "^8.5.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "ws": "^8.18.0"
   },
   "engines": {
     "node": ">=20"

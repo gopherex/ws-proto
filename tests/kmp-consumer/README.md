@@ -5,7 +5,7 @@ to Swift. `EchoFacade` returns a suspending greeting and a `Flow<WatchEvent>`;
 SKIE exposes them as Swift async calls and a typed `AsyncSequence`. The Swift
 target does not use the standalone WsProto Swift client.
 
-The Gradle module uses Kotlin 2.2.21, Wire 5.4.0 and SKIE 0.10.7. Wire generates
+The Gradle module uses Kotlin 2.4.21, Wire 7.2.2 and SKIE 0.10.16. Wire generates
 messages, the ws-proto generator produces RPC clients, and the framework exports
 the facade. An application can keep the same boundary while adding Android
 Compose and iOS SwiftUI views around its shared state.
@@ -24,7 +24,7 @@ adding mutable state requires revisiting it. Transport and facade objects do not
 receive this conformance.
 
 From the repository root on macOS with Xcode, an installed iOS Simulator runtime,
-JDK 17 and Go 1.25:
+JDK 17 and Go 1.26:
 
 ```sh
 make test-kmp-swift
