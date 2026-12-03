@@ -788,6 +788,10 @@ async fn supervise<H: Hook>(state: Rc<State<H>>, first: Option<Bytes>) {
         }
         shared.running = true;
     }
+    let expired = state.shared.borrow().options.deadline.is_some_and(|at| at <= state.inner.timer.now());
+    if expired {
+        state.cancel_with(Status::new(Code::DeadlineExceeded, "deadline exceeded"));
+    }
     if let Some(status) = state.stopping() {
         state.shared.borrow_mut().closing = true;
         state.stop.cancel();

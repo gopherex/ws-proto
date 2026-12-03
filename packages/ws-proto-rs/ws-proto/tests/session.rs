@@ -303,3 +303,24 @@ fn an_undrained_transmit_queue_ends_the_session() {
     assert!(end.retryable);
     assert_eq!(end.status.message, "transmit backlog full");
 }
+
+#[test]
+fn an_open_past_the_stream_limit_is_reset() {
+    let limits = Limits { max_concurrent_streams: 2, ..Limits::default() };
+    let (mut lb, inbox) = echo_server(limits);
+    lb.open_default();
+    let calls: Vec<_> =
+        (0..3).map(|_| lb.client.start(BIDI, MethodKind::Bidi, Metadata::new(), None, lb.now())).collect();
+    lb.drain();
+    assert_eq!(inbox.len(), 2);
+    assert_eq!(
+        calls[2].status().map(|s| (s.code, s.message)),
+        Some((Code::ResourceExhausted, "max concurrent streams exceeded".into()))
+    );
+    drop(inbox.take());
+    lb.drain();
+    let next = lb.client.start(BIDI, MethodKind::Bidi, Metadata::new(), None, lb.now());
+    lb.drain();
+    assert_eq!(inbox.len(), 2);
+    assert_eq!(next.status(), None);
+}

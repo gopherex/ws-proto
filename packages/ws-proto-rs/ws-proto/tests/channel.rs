@@ -464,3 +464,18 @@ fn a_write_after_the_token_fired_sends_nothing() {
     f.settle();
     assert_eq!(server.read().now_or_never().unwrap().unwrap_err().code, Code::Cancelled);
 }
+
+#[test]
+fn a_deadline_passed_before_the_first_poll_runs_no_hooks() {
+    let mut f = Fixture::new();
+    f.open();
+    let journal = Journal::default();
+    let channel = f.channel(Recorder { name: "a", journal: journal.clone() });
+    let options = CallOptions { deadline: Some(at(10)), ..CallOptions::default() };
+    let rpc = channel.invoke_raw(UNARY, MethodKind::Unary, Some(Bytes::new()), options);
+    f.timer.advance_to(at(10), &f.lb);
+    f.settle();
+    assert_eq!(rpc.status().map(|s| s.code), Some(Code::DeadlineExceeded));
+    assert_eq!(f.inbox.len(), 0);
+    assert_eq!(journal.entries(), Vec::<String>::new());
+}

@@ -48,6 +48,9 @@ pub struct Limits {
     pub max_preopen_bytes: usize,
     pub max_retry_buffer: usize,
     pub max_transmit_bytes: usize,
+    /// Server only: live inbound calls of one connection; an OPEN past it is reset `RESOURCE_EXHAUSTED`. Zero
+    /// means unbounded.
+    pub max_concurrent_streams: usize,
 }
 
 impl Default for Limits {
@@ -60,6 +63,7 @@ impl Default for Limits {
             max_preopen_bytes: 4 * 1024 * 1024,
             max_retry_buffer: 4 * 1024 * 1024,
             max_transmit_bytes: 16 * 1024 * 1024,
+            max_concurrent_streams: 1000,
         }
     }
 }

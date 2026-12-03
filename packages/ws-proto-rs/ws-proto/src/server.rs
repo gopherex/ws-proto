@@ -181,6 +181,12 @@ impl ServerConn {
             self.transmit(&end_frame(wire_id, &status, Metadata::new()));
             return None;
         };
+        if self.limits.max_concurrent_streams != 0 && self.wire.len() >= self.limits.max_concurrent_streams {
+            let status = Status::new(Code::ResourceExhausted, "max concurrent streams exceeded");
+            let reset = Frame { status: Some(status.to_proto()), ..frame(wire_id, Kind::Rst) };
+            self.transmit(&reset);
+            return None;
+        }
         let deadline = parse_timeout(&envelope.headers).map(|timeout| now.saturating_add(timeout));
         let call = self.next_call;
         self.next_call += 1;
