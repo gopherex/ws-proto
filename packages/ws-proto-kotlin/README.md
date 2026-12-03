@@ -220,3 +220,11 @@ interceptors. Its callback should return the W3C headers from the current
 OpenTelemetry context in the calling coroutine or task. Only those two headers
 are injected; an explicit `traceparent` takes precedence. No SDK is installed
 by the transport.
+
+## Android build requirements
+
+Use a Kotlin compiler that reads Kotlin 2.4 metadata and compile against
+Android API 37 or newer (required by OkHttp). For AGP's built-in Kotlin, the
+[Android consumer fixture](../../tests/android-consumer/build.gradle.kts)
+shows how to align the Kotlin Gradle plugin. This does not change the
+application's deployment minimum or target SDK.

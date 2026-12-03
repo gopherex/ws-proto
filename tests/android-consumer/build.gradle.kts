@@ -1,10 +1,17 @@
+buildscript {
+    repositories { mavenCentral() }
+    dependencies {
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21")
+    }
+}
+
 plugins {
-    id("com.android.application") version "9.2.1"
+    id("com.android.application") version "9.5.3"
 }
 
 android {
     namespace = "io.gopherex.wsproto.consumer"
-    compileSdk = 35
+    compileSdk { version = release(37) }
     defaultConfig {
         applicationId = "io.gopherex.wsproto.consumer"
         minSdk = 26
