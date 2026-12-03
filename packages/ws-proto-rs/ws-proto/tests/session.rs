@@ -324,3 +324,24 @@ fn an_open_past_the_stream_limit_is_reset() {
     assert_eq!(inbox.len(), 2);
     assert_eq!(next.status(), None);
 }
+
+#[test]
+fn reset_streams_still_count_while_their_handlers_hold_them() {
+    let limits = Limits { max_concurrent_streams: 2, ..Limits::default() };
+    let (mut lb, inbox) = echo_server(limits);
+    lb.open_default();
+    lb.drain();
+    for _ in 0..2 {
+        drop(lb.client.start(BIDI, MethodKind::Bidi, Metadata::new(), None, lb.now()));
+        lb.drain();
+    }
+    assert_eq!(inbox.len(), 2);
+    let third = lb.client.start(BIDI, MethodKind::Bidi, Metadata::new(), None, lb.now());
+    lb.drain();
+    assert_eq!(third.status().map(|s| s.code), Some(Code::ResourceExhausted));
+    drop(inbox.take());
+    let fourth = lb.client.start(BIDI, MethodKind::Bidi, Metadata::new(), None, lb.now());
+    lb.drain();
+    assert_eq!(fourth.status(), None);
+    assert_eq!(inbox.len(), 2);
+}

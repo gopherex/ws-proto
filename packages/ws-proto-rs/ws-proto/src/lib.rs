@@ -48,8 +48,9 @@ pub struct Limits {
     pub max_preopen_bytes: usize,
     pub max_retry_buffer: usize,
     pub max_transmit_bytes: usize,
-    /// Server only: live inbound calls of one connection; an OPEN past it is reset `RESOURCE_EXHAUSTED`. Zero
-    /// means unbounded.
+    /// Server only: inbound calls of one connection whose stream is live or whose `ServerCall` is still held; an
+    /// OPEN past it is reset `RESOURCE_EXHAUSTED`, so a client resetting streams at once cannot pile up handlers.
+    /// Zero means unbounded.
     pub max_concurrent_streams: usize,
 }
 
