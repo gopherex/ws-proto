@@ -22,6 +22,8 @@ export const Kind = {
   KIND_HEADER: GenKind.HEADER,
   KIND_WINDOW_UPDATE: GenKind.WINDOW_UPDATE,
   KIND_CONN_END: GenKind.CONN_END,
+  KIND_PING: GenKind.PING,
+  KIND_PONG: GenKind.PONG,
 } as const;
 
 export type Kind = (typeof Kind)[keyof typeof Kind];

@@ -53,6 +53,12 @@ pub enum Kind {
     /// after the END of every live stream, so a client ignoring it still gets the
     /// status on its streams.
     ConnEnd = 8,
+    /// Connection-level liveness probe on stream_id 0. A browser page cannot see
+    /// WebSocket ping frames, so a client sends PING when the connection has been
+    /// idle and the server answers PONG at once; neither frame belongs to a stream.
+    /// A peer that does not know these kinds ignores them.
+    Ping = 9,
+    Pong = 10,
 }
 impl Kind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -70,6 +76,8 @@ impl Kind {
             Self::Header => "KIND_HEADER",
             Self::WindowUpdate => "KIND_WINDOW_UPDATE",
             Self::ConnEnd => "KIND_CONN_END",
+            Self::Ping => "KIND_PING",
+            Self::Pong => "KIND_PONG",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -84,6 +92,8 @@ impl Kind {
             "KIND_HEADER" => Some(Self::Header),
             "KIND_WINDOW_UPDATE" => Some(Self::WindowUpdate),
             "KIND_CONN_END" => Some(Self::ConnEnd),
+            "KIND_PING" => Some(Self::Ping),
+            "KIND_PONG" => Some(Self::Pong),
             _ => None,
         }
     }

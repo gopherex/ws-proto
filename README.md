@@ -313,6 +313,8 @@ srv := wsrpc.NewServer(
     wsrpc.WithMaxConcurrentStreams(1000),
     // Active keepalive pings keep the connection alive through proxy idle timeouts.
     wsrpc.WithKeepalive(20*time.Second, 10*time.Second),
+    // No server option is needed for browser clients' heartbeat: the server
+    // answers an application PING with PONG by itself.
     // Read auth/tenant info off the proxy-visible Upgrade request headers.
     wsrpc.WithConnContext(func(ctx context.Context, r *http.Request) context.Context {
         return context.WithValue(ctx, authKey{}, r.Header.Get("Authorization"))
@@ -829,7 +831,11 @@ propagates exactly as with the bridge above. The registrar also implements
 - The server sends **keepalive pings every ~20s** (`WithKeepalive`) so idle
   bidi/server-stream RPCs survive proxy idle timeouts. Browser clients cannot
   initiate WebSocket pings — they rely on the server's pings, so always keep
-  server keepalive enabled.
+  server keepalive enabled. A browser still cannot see those
+  pings, so a browser client detects a half-open socket itself with the
+  transport's `heartbeat` option: it sends an application `PING` after
+  `idleMs` of silence and the server answers `PONG`; see
+  [Liveness and redial](packages/ws-proto-transport/README.md#liveness-and-redial).
 - Default **max message size is 16 MiB** (`WithReadLimit`); keep it **below the
   smallest message cap in your proxy chain** (e.g. Cloudflare's 100 MB).
 - **Compression is off** by default (payloads are already protobuf; `permessage-deflate`

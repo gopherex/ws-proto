@@ -323,6 +323,14 @@ func (m *Mux) disconnectErr() error {
 }
 
 func (m *Mux) route(f *transport.Frame) {
+	// A browser cannot see WebSocket ping frames: its client probes liveness
+	// with an application PING on the idle stream, answered at once. No stream
+	// is involved; a PONG reaching a client is dropped with any unknown stream.
+	if f.Kind == transport.Kind_KIND_PING && f.StreamId == 0 && m.onOpen != nil {
+		m.writeCtrl(&transport.Frame{Kind: transport.Kind_KIND_PONG})
+		return
+	}
+
 	if f.Kind == transport.Kind_KIND_OPEN {
 		if m.onOpen == nil {
 			return // clients ignore OPEN

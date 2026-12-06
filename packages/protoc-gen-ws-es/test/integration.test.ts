@@ -182,4 +182,21 @@ describe("TS client <-> Go wsrpc server", () => {
       transport.close();
     }
   }, 20_000);
+
+  it("stays connected through heartbeat probes the Go server answers", async () => {
+    const transport = new WsTransport(WS_URL, { heartbeat: { idleMs: 200, timeoutMs: 2_000 } });
+    const phases: string[] = [];
+    transport.subscribeState((state) => phases.push(state.phase));
+    try {
+      // Four idle periods: each ends in a probe that must be answered.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(phases).toEqual(["connecting", "connected"]);
+
+      const client = new EchoServiceClient(transport);
+      const res = await client.unary(create(UnaryRequestSchema, { name: "after" }));
+      expect(res.greeting).toBe("hello after");
+    } finally {
+      transport.close();
+    }
+  }, 10_000);
 });

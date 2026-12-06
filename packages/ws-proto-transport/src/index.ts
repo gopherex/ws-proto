@@ -15,6 +15,7 @@ export { encodeFrame, decodeFrame } from "./frame.js";
 export type { FrameInit } from "./frame.js";
 export { FakeSocket } from "./fake-socket.js";
 export { applyInterceptors, route } from "./interceptor.js";
+export { tracingInterceptor } from "./tracing.js";
 export { applyUnaryCallbacks, iterateStream, firstResponse } from "./client-runtime.js";
 export type { CallCallbacks } from "./client-runtime.js";
 export type {

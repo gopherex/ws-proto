@@ -2,7 +2,7 @@ import { context, propagation } from "@opentelemetry/api";
 import { toBinary, fromBinary } from "@bufbuild/protobuf";
 import type { Message } from "@bufbuild/protobuf";
 import { Mux, SUBPROTOCOL, failedStream } from "./mux.js";
-import type { WebSocketLike, StreamInit } from "./mux.js";
+import type { Heartbeat, WebSocketLike, StreamInit } from "./mux.js";
 import { WsStatusError, CODE_CANCELLED, CODE_UNAVAILABLE } from "./status.js";
 import type { ClientStream } from "./stream.js";
 import { applyInterceptors, route } from "./interceptor.js";
@@ -15,7 +15,7 @@ import type {
   StreamResponse,
 } from "./interceptor.js";
 
-export type { WebSocketLike, StreamInit };
+export type { Heartbeat, WebSocketLike, StreamInit };
 
 /** CallShape carries the per-call options the generated client forwards. */
 interface CallShape {
@@ -57,6 +57,8 @@ export type ConnectionState =
 const DEFAULT_RECONNECT_INITIAL_MS = 100;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
 const RECONNECT_FACTOR = 2;
+/** Spread added to a server-requested retry delay (retryAfter). */
+const RETRY_JITTER = 0.2;
 
 /**
  * WsTransportOptions tunes a transport instance.
@@ -130,6 +132,16 @@ export interface WsTransportOptions {
    * resume(). Calls made meanwhile fail fast with CODE_UNAVAILABLE.
    */
   paused?: boolean;
+  /**
+   * heartbeat detects a half-open socket (a device that slept, a Wi-Fi handover,
+   * a frozen page), which a browser cannot learn from WebSocket ping frames. When
+   * no frame has arrived for idleMs the client sends PING; when nothing arrives
+   * within timeoutMs after it, in-flight streams fail with CODE_UNAVAILABLE
+   * ("heartbeat timeout") and, with reconnect, the transport redials. Any
+   * inbound frame counts as an answer. Off by default; the server must run
+   * ws-proto 1.17.3 or later, which answers the probe.
+   */
+  heartbeat?: Heartbeat;
   createSocket?: (url: string) => WebSocketLike;
 }
 
@@ -155,6 +167,9 @@ export class WsTransport {
   private readonly maxMs: number;
   private readonly stableMs: number;
   private readonly dialTimeoutMs: number;
+  private readonly heartbeat?: Heartbeat;
+  /** Earliest start of the next redial a server asked to delay (retryAfter). */
+  private notBefore?: number;
   private attempt = 0;
   private paused = false;
   private closed = false;
@@ -192,6 +207,16 @@ export class WsTransport {
       opts?.backoff?.maxMs && opts.backoff.maxMs > 0 ? opts.backoff.maxMs : DEFAULT_RECONNECT_MAX_MS;
     this.stableMs = Math.max(0, opts?.backoff?.stableMs ?? 0);
     this.dialTimeoutMs = Math.max(0, opts?.dialTimeoutMs ?? 0);
+    this.heartbeat = opts?.heartbeat;
+    if (
+      this.heartbeat !== undefined &&
+      (!(this.heartbeat.idleMs > 0) ||
+        !(this.heartbeat.timeoutMs > 0) ||
+        !Number.isFinite(this.heartbeat.idleMs) ||
+        !Number.isFinite(this.heartbeat.timeoutMs))
+    ) {
+      throw new RangeError("heartbeat: idleMs and timeoutMs must be positive finite numbers");
+    }
 
     if (fromExisting === true) {
       // fromSocket: wrap the given socket and never dial (it doesn't own it).
@@ -272,6 +297,59 @@ export class WsTransport {
   }
 
   /**
+   * reconnectNow abandons the current socket even while it looks connected:
+   * in-flight streams fail with CODE_UNAVAILABLE and a fresh socket is dialed
+   * at once, ignoring any backoff or server-requested retry delay. For waking
+   * devices, pages restored from the back/forward cache, or a network that came
+   * back. A paused transport drops its socket and stays paused until resume();
+   * no-op for fromSocket transports, which do not own their socket.
+   */
+  reconnectNow(): void {
+    if (this.closed || this.url === undefined) {
+      return;
+    }
+    this.clearTimer("retryTimer");
+    this.clearTimer("dialTimer");
+    this.clearTimer("stableTimer");
+    const mux = this.mux;
+    this.mux = undefined;
+    // The mux is detached first: its own drop would otherwise schedule a backoff.
+    mux?.setLifecycle({ open: () => {}, drop: () => {} });
+    mux?.close(new WsStatusError(CODE_UNAVAILABLE, "connection reset"));
+    if (this.paused) {
+      this.setState({ phase: "paused" });
+      return;
+    }
+    this.dial();
+  }
+
+  /**
+   * retryAfter holds the next redial for at least ms, plus up to 20% jitter so
+   * clients do not return in step: for a server that refused with a retry hint.
+   * It moves a redial that is already pending, schedules one on a disconnected
+   * transport, and otherwise applies to the next drop. Used once; retryNow,
+   * reconnectNow and resume() ignore it.
+   */
+  retryAfter(ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0) {
+      throw new RangeError("retryAfter: ms must be a non-negative finite number");
+    }
+    if (this.closed || this.url === undefined) {
+      return;
+    }
+    this.notBefore = Date.now() + ms * (1 + Math.random() * RETRY_JITTER);
+    const state = this.current;
+    if (this.paused) {
+      return;
+    }
+    if (state.phase === "waiting") {
+      this.scheduleDial(Math.max(state.retryAt - Date.now(), this.retryFloor()));
+    } else if (state.phase === "disconnected") {
+      this.scheduleDial(this.retryFloor());
+    }
+  }
+
+  /**
    * retryNow dials immediately instead of waiting out the backoff (user taps
    * "retry", network came back). Acts only in "waiting" and "disconnected";
    * a no-op while paused, dialing, connected, closed, or for fromSocket.
@@ -288,6 +366,7 @@ export class WsTransport {
   /** dial opens a fresh socket+mux and arms the dial timeout. */
   private dial(): void {
     this.clearTimer("retryTimer");
+    this.notBefore = undefined;
     this.attach(this.createSocket(this.url as string));
     if (this.current.phase === "connecting" && this.dialTimeoutMs > 0) {
       const mux = this.mux;
@@ -308,6 +387,7 @@ export class WsTransport {
       this.initialWindow,
       this.maxSendBuffer,
       this.maxFrameBytes,
+      this.heartbeat,
     );
     this.mux = mux;
     mux.setLifecycle({
@@ -360,8 +440,19 @@ export class WsTransport {
       this.setState({ phase: "paused" });
       return;
     }
-    const delay = this.nextBackoff(this.attempt);
+    const delay = Math.max(this.nextBackoff(this.attempt), this.retryFloor());
     this.attempt += 1;
+    this.scheduleDial(delay);
+  }
+
+  /** retryFloor is what remains of the delay a server asked for. */
+  private retryFloor(): number {
+    return this.notBefore === undefined ? 0 : Math.max(0, this.notBefore - Date.now());
+  }
+
+  /** scheduleDial redials after delay and publishes the waiting state. */
+  private scheduleDial(delay: number): void {
+    this.clearTimer("retryTimer");
     this.retryTimer = setTimeout(() => this.dial(), delay);
     this.setState({ phase: "waiting", retryAt: Date.now() + delay });
   }

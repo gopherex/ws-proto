@@ -46,6 +46,17 @@ export interface StreamInit {
   timeoutMs?: number;
 }
 
+/**
+ * Connection liveness probe for hosts that cannot see WebSocket ping frames
+ * (a browser page). Off unless configured.
+ */
+export interface Heartbeat {
+  /** Send PING when no frame has arrived for this long. */
+  idleMs: number;
+  /** Drop the connection when no frame (PONG or any other) arrives within this time after the probe. */
+  timeoutMs: number;
+}
+
 // The mux installs event handlers; it does not invoke handlers supplied by the socket.
 // Use method variance so sockets can provide richer event types (DOM or a test fake).
 type SocketHandler<Event> = { handle(event: Event): void }["handle"];
@@ -134,6 +145,11 @@ export class Mux {
   private sendBufferBytes = 0;
   private open = false;
   private closed = false;
+  private readonly heartbeat?: Heartbeat;
+  private lastFrameAt = 0;
+  /** When the unanswered probe was sent; 0 while none is pending. */
+  private probeSentAt = 0;
+  private heartbeatTimer?: ReturnType<typeof setTimeout>;
   /**
    * dead marks a mux whose socket dropped (not via close()). Together with
    * `closed` it forms the "gone for good" state: no frame may be buffered or
@@ -152,8 +168,10 @@ export class Mux {
     initialWindow: number = DEFAULT_INITIAL_WINDOW,
     maxSendBuffer: number = DEFAULT_MAX_SEND_BUFFER,
     maxFrameBytes = 0,
+    heartbeat?: Heartbeat,
   ) {
     this.ws = ws;
+    this.heartbeat = heartbeat;
     void maxReceiveQueue; // deprecated frame-count bound; retained for API compat
     this.initialWindow = initialWindow > 0 ? initialWindow : DEFAULT_INITIAL_WINDOW;
     this.maxRecvBytes = this.initialWindow;
@@ -167,14 +185,20 @@ export class Mux {
         this.open = true;
       }
     }
+    if (this.open) {
+      this.lastFrameAt = Date.now();
+      this.armHeartbeat();
+    }
 
     this.ws.onopen = () => {
       if (this.closed || this.dead || !this.validateProtocol()) {
         return;
       }
       this.open = true;
+      this.lastFrameAt = Date.now();
       this.flush();
       this.lifecycle?.open();
+      this.armHeartbeat();
     };
     this.ws.onmessage = (ev) => this.handleMessage(ev.data);
     // A socket close/error that is NOT a deliberate close() is a transport
@@ -225,6 +249,7 @@ export class Mux {
    * call more than once; the first cause wins.
    */
   private markDefunct(err: WsStatusError): void {
+    this.clearHeartbeat();
     this.terminalError ??= err;
     this.sendBuffer.length = 0;
     this.sendBufferBytes = 0;
@@ -239,6 +264,75 @@ export class Mux {
     const err = new WsStatusError(CODE_UNAVAILABLE, "connection lost");
     this.markDefunct(err);
     this.notifyDrop(err, true);
+  }
+
+  /** A probe went unanswered: the peer is gone even though the socket still looks open. */
+  private heartbeatTimedOut(): void {
+    if (this.closed || this.dead) {
+      return;
+    }
+    this.dead = true;
+    const err = new WsStatusError(CODE_UNAVAILABLE, "heartbeat timeout");
+    this.markDefunct(err);
+    try {
+      // Best effort: a half-open socket may never complete the closing handshake.
+      this.ws.close(1001, "heartbeat timeout");
+    } catch {
+      // the socket is already gone
+    }
+    this.notifyDrop(err, true);
+  }
+
+  /** noteFrame records inbound traffic and reschedules the liveness probe. */
+  private noteFrame(): void {
+    this.lastFrameAt = Date.now();
+    this.probeSentAt = 0;
+    this.armHeartbeat();
+  }
+
+  /** armHeartbeat schedules the next liveness step from the real clock, so a late timer re-checks instead of assuming it fired on time. */
+  private armHeartbeat(): void {
+    this.clearHeartbeat();
+    if (this.heartbeat === undefined || !this.isOpen) {
+      return;
+    }
+    const deadline =
+      this.probeSentAt !== 0
+        ? this.probeSentAt + this.heartbeat.timeoutMs
+        : this.lastFrameAt + this.heartbeat.idleMs;
+    this.heartbeatTimer = setTimeout(() => this.heartbeatFired(), Math.max(0, deadline - Date.now()));
+  }
+
+  private heartbeatFired(): void {
+    this.heartbeatTimer = undefined;
+    if (this.heartbeat === undefined || !this.isOpen) {
+      return;
+    }
+    const now = Date.now();
+    if (this.probeSentAt !== 0) {
+      if (now >= this.probeSentAt + this.heartbeat.timeoutMs) {
+        this.heartbeatTimedOut();
+        return;
+      }
+    } else {
+      if (now >= this.lastFrameAt + this.heartbeat.idleMs) {
+        try {
+          this.ws.send(encodeFrame({ streamId: 0, kind: Kind.KIND_PING }));
+        } catch {
+          this.onTransportDrop();
+          return;
+        }
+        this.probeSentAt = now;
+      }
+    }
+    this.armHeartbeat();
+  }
+
+  private clearHeartbeat(): void {
+    if (this.heartbeatTimer !== undefined) {
+      clearTimeout(this.heartbeatTimer);
+      this.heartbeatTimer = undefined;
+    }
   }
 
   /**
@@ -387,6 +481,7 @@ export class Mux {
       );
       return;
     }
+    this.noteFrame();
     let frame: ReturnType<typeof decodeFrame>;
     try {
       frame = decodeFrame(bytes);
@@ -395,6 +490,10 @@ export class Mux {
     }
 
     switch (frame.kind) {
+      case Kind.KIND_PONG:
+        // The answer to a liveness probe; noteFrame already recorded it.
+        return;
+
       case Kind.KIND_OPEN:
         // Server never opens streams in this protocol; ignore.
         return;

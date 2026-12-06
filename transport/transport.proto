@@ -29,6 +29,12 @@ enum Kind {
   // after the END of every live stream, so a client ignoring it still gets the
   // status on its streams.
   KIND_CONN_END = 8;
+  // Connection-level liveness probe on stream_id 0. A browser page cannot see
+  // WebSocket ping frames, so a client sends PING when the connection has been
+  // idle and the server answers PONG at once; neither frame belongs to a stream.
+  // A peer that does not know these kinds ignores them.
+  KIND_PING = 9;
+  KIND_PONG = 10;
 }
 
 message Status {
