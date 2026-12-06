@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "protoc-gen-ws-rs"
-version = "1.17.1"
+version = "1.17.2"
 dependencies = [
  "heck",
  "prettyplease",
@@ -1018,7 +1018,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "ws-proto"
-version = "1.17.1"
+version = "1.17.2"
 dependencies = [
  "bytes",
  "futures",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "ws-proto-echo"
-version = "1.17.1"
+version = "1.17.2"
 dependencies = [
  "futures",
  "opentelemetry",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "ws-proto-frame"
-version = "1.17.1"
+version = "1.17.2"
 dependencies = [
  "bytes",
  "prost",

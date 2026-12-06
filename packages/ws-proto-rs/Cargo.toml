@@ -3,7 +3,7 @@ resolver = "3"
 members = ["ws-proto", "ws-proto-frame", "protoc-gen-ws-rs", "tests/echo"]
 
 [workspace.package]
-version = "1.17.1"
+version = "1.17.2"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -24,8 +24,8 @@ prettyplease = "0.2"
 proc-macro2 = "1.0"
 quote = "1.0"
 syn = { version = "2.0", features = ["parsing", "full"] }
-ws-proto = { version = "1.17.1", path = "ws-proto" }
-ws-proto-frame = { version = "1.17.1", path = "ws-proto-frame" }
+ws-proto = { version = "1.17.2", path = "ws-proto" }
+ws-proto-frame = { version = "1.17.2", path = "ws-proto-frame" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
