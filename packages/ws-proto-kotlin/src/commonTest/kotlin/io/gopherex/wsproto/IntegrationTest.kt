@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.seconds
 import kotlin.test.Test
 import kotlin.test.*
 
@@ -46,7 +47,8 @@ class IntegrationTest {
         }
     }
 
-    @Test fun `all four RPC shapes metadata large flow controlled input and concurrency`() = runTest {
+    // runTest caps a test at 10 s by default, under the real budget this load test declares.
+    @Test fun `all four RPC shapes metadata large flow controlled input and concurrency`() = runTest(timeout = 60.seconds) {
         realTimeout(30_000) {
             WsTransport(testServerUrl()).use { transport ->
                 val result = transport.unary(unary, UnaryRequest(name = "Kotlin"), CallOptions(headers = mapOf("x-test" to "value")))
