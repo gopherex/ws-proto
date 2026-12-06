@@ -154,7 +154,9 @@ jobs:
           scripts/with-mobile-server.sh packages/ws-proto-kotlin/gradlew
           -p packages/ws-proto-kotlin --no-daemon jvmTest publishJvmPublicationToMavenLocal
       - name: Install Android API 37
-        run: sdkmanager --install 'platforms;android-37.0'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-37.0
       - name: Compile and dex Android consumer
         run: >-
           packages/ws-proto-kotlin/gradlew -p tests/android-consumer

@@ -11,6 +11,12 @@ accepted messages to leave the send queue before emitting a single `HALF_CLOSE`.
 Further sends are ignored. Cancellation or a terminal response discards messages
 still waiting for send credit and the pending half-close.
 
+## Browser sockets
+
+Pass a native `WebSocket` directly to `WsTransport.fromSocket()` or return it
+from `WsTransportOptions.createSocket`; no cast or adapter is needed. The mux
+writes binary frames backed by `ArrayBuffer`, as required by the DOM socket.
+
 ## Stream teardown contract
 
 Guaranteed on **every** terminal stream event (clean END, error END, RST,

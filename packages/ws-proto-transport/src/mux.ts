@@ -46,18 +46,22 @@ export interface StreamInit {
   timeoutMs?: number;
 }
 
+// The mux installs event handlers; it does not invoke handlers supplied by the socket.
+// Use method variance so sockets can provide richer event types (DOM or a test fake).
+type SocketHandler<Event> = { handle(event: Event): void }["handle"];
+
 /**
  * WebSocketLike is the minimal browser-WebSocket surface the mux drives. The
  * real browser `WebSocket` satisfies it, as does the test FakeSocket.
  */
 export interface WebSocketLike {
   binaryType: string;
-  send(data: ArrayBufferView | ArrayBuffer): void;
+  send(data: ArrayBufferView<ArrayBuffer> | ArrayBuffer): void;
   close(code?: number, reason?: string): void;
-  onmessage: ((ev: { data: unknown }) => void) | null;
-  onopen: ((ev: unknown) => void) | null;
-  onclose: ((ev: unknown) => void) | null;
-  onerror: ((ev: unknown) => void) | null;
+  onmessage: SocketHandler<{ data: unknown }> | null;
+  onopen: SocketHandler<unknown> | null;
+  onclose: SocketHandler<unknown> | null;
+  onerror: SocketHandler<unknown> | null;
   /** The subprotocol selected by the server during the RFC 6455 handshake. Empty string if none was negotiated. */
   readonly protocol?: string;
 }
@@ -125,7 +129,7 @@ export class Mux {
   private readonly maxFrameBytes: number;
 
   /** Frames produced before the socket reaches OPEN are buffered here. */
-  private readonly sendBuffer: Uint8Array[] = [];
+  private readonly sendBuffer: Uint8Array<ArrayBuffer>[] = [];
   /** Total bytes currently held in sendBuffer (bounded by MAX_PREOPEN_BUFFER_BYTES). */
   private sendBufferBytes = 0;
   private open = false;
@@ -334,7 +338,7 @@ export class Mux {
    * fails fast before reaching here, so a write that does arrive is a transport
    * bug that must surface loudly, never masquerade as a successful send.
    */
-  private writeFrame(bytes: Uint8Array): void {
+  private writeFrame(bytes: Uint8Array<ArrayBuffer>): void {
     if (this.closed || this.dead) {
       throw this.terminalError ?? new WsStatusError(CODE_UNAVAILABLE, "connection lost");
     }

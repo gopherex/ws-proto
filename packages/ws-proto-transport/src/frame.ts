@@ -47,7 +47,7 @@ export interface FrameInit {
 }
 
 /** encodeFrame marshals a FrameInit into the binary wire form of a Frame. */
-export function encodeFrame(init: FrameInit): Uint8Array {
+export function encodeFrame(init: FrameInit): Uint8Array<ArrayBuffer> {
   const status =
     init.status === undefined
       ? undefined

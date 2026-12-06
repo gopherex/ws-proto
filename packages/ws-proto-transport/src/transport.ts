@@ -183,7 +183,7 @@ export class WsTransport {
     this.interceptors = opts?.interceptors;
     this.createSocket =
       opts?.createSocket ??
-      ((u: string) => new WebSocket(u, SUBPROTOCOL) as unknown as WebSocketLike);
+      ((u) => new WebSocket(u, SUBPROTOCOL));
     this.initialMs =
       opts?.backoff?.initialMs && opts.backoff.initialMs > 0
         ? opts.backoff.initialMs
