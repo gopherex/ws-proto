@@ -182,7 +182,7 @@ Closing a transport closes its socket but not the supplied client. The default
 factory shares one process-lifetime client per platform. The socket writer
 bounds queued frames to 16 MiB by default and preserves message order. `WsSocketFactory` is also the test seam for deterministic
 connection and framing tests: `FakeSocketFactory` records the frames a client sends and lets a test open, answer and
-drop the latest connection as the server, with an `onSend` hook to answer each frame. Mobile lifecycle integration is explicit: call
+drop the latest connection as the server, with `onConnect` and `onSend` hooks to open each dial and answer each frame. Mobile lifecycle integration is explicit: call
 pause/resume from the application's lifecycle owner as appropriate.
 
 ## Build and verify

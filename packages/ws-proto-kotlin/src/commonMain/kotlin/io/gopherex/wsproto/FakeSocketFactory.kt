@@ -6,10 +6,14 @@ import wsproto.transport.v1.Frame
 
 /**
  * A [WsSocketFactory] for tests. It does no networking: it records every frame the client sends and lets the test
- * act as the server on the latest connection. [onSend] sees each sent frame after it is recorded, outside any lock
- * of this factory; it runs on the client's sending thread, so a test answers from its own coroutine, not inline.
+ * act as the server on the latest connection. [onConnect] sees each dial before the socket reaches the client and
+ * [onSend] each sent frame after it is recorded, both outside any lock of this factory and on the client's thread,
+ * so a test opens and answers from its own coroutine, not inline.
  */
-class FakeSocketFactory(private val onSend: (Frame) -> Unit = {}) : WsSocketFactory {
+class FakeSocketFactory(
+    private val onConnect: (FakeSocketFactory) -> Unit = {},
+    private val onSend: (Frame) -> Unit = {},
+) : WsSocketFactory {
     private val lock = SynchronizedObject()
     private val sent = mutableListOf<Frame>()
     private var listener: WsSocketListener? = null
@@ -31,6 +35,7 @@ class FakeSocketFactory(private val onSend: (Frame) -> Unit = {}) : WsSocketFact
             socketClosed = false
             dialed += 1
         }
+        onConnect(this)
         return object : WsSocket {
             override fun send(bytes: ByteArray): Boolean {
                 val frame = Frame.ADAPTER.decode(bytes)
