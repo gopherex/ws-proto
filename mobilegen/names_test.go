@@ -137,6 +137,16 @@ func TestClientNameCollision(t *testing.T) {
 	}
 }
 
+func TestKotlinMethodsNameCollision(t *testing.T) {
+	t.Parallel()
+	request := echoRequest()
+	file := request.ProtoFile[0]
+	file.MessageType = append(file.MessageType, &descriptorpb.DescriptorProto{Name: proto.String("EchoServiceMethods")})
+	if response := Generate(request, Kotlin); !strings.Contains(response.GetError(), "collision") || len(response.File) != 0 {
+		t.Fatal(response)
+	}
+}
+
 func TestOptionsAndInvalidNames(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

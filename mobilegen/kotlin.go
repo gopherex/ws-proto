@@ -14,13 +14,21 @@ func generateKotlin(service protoreflect.ServiceDescriptor, names kotlinNames) s
 		fmt.Fprintf(&out, "package %s\n\n", kotlinQualified(pkg))
 	}
 	out.WriteString("import kotlinx.coroutines.flow.Flow\nimport kotlinx.coroutines.flow.flow\nimport kotlinx.coroutines.flow.flowOf\nimport kotlinx.coroutines.flow.emitAll\n\n")
-	fmt.Fprintf(&out, "public class `%sClient`(private val transport: io.gopherex.wsproto.WsTransport) {\n", service.Name())
+	fmt.Fprintf(&out, "public object `%sMethods` {", service.Name())
 	for i := 0; i < service.Methods().Len(); i++ {
 		method := service.Methods().Get(i)
 		input, inputAdapter := names.message(method.Input())
 		output, outputAdapter := names.message(method.Output())
+		fmt.Fprintf(&out, "\n    public val `%s`: io.gopherex.wsproto.MethodInfo<%s, %s> = io.gopherex.wsproto.MethodInfo(\n        typeName = %q, name = %q,\n        kind = io.gopherex.wsproto.MethodKind.%s,\n        input = %s, output = %s,\n    )\n", methodName(string(method.Name())), input, output, service.FullName(), method.Name(), methodKind(method), inputAdapter, outputAdapter)
+	}
+	out.WriteString("}\n\n")
+	fmt.Fprintf(&out, "public class `%sClient`(private val transport: io.gopherex.wsproto.WsTransport) {\n", service.Name())
+	for i := 0; i < service.Methods().Len(); i++ {
+		method := service.Methods().Get(i)
+		input, _ := names.message(method.Input())
+		output, _ := names.message(method.Output())
 		name := methodName(string(method.Name()))
-		fmt.Fprintf(&out, "\n    private val wsMethod%d = io.gopherex.wsproto.MethodInfo<%s, %s>(\n        typeName = %q, name = %q,\n        kind = io.gopherex.wsproto.MethodKind.%s,\n        input = %s, output = %s,\n    )\n", i, input, output, service.FullName(), method.Name(), methodKind(method), inputAdapter, outputAdapter)
+		info := fmt.Sprintf("`%sMethods`.`%s`", service.Name(), name)
 		requestType, requestName, requestExpr := input, "request", "flowOf(request)"
 		if method.IsStreamingClient() {
 			requestType = "Flow<" + input + ">"
@@ -28,13 +36,13 @@ func generateKotlin(service protoreflect.ServiceDescriptor, names kotlinNames) s
 			requestExpr = "requests"
 		}
 		if method.IsStreamingServer() {
-			fmt.Fprintf(&out, "\n    public fun `%s`(%s: %s, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): Flow<%s> = flow {\n        emitAll(transport.stream(wsMethod%d, %s, options).message)\n    }\n", name, requestName, requestType, output, i, requestExpr)
+			fmt.Fprintf(&out, "\n    public fun `%s`(%s: %s, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): Flow<%s> = flow {\n        emitAll(transport.stream(%s, %s, options).message)\n    }\n", name, requestName, requestType, output, info, requestExpr)
 		} else {
 			fmt.Fprintf(&out, "\n    public suspend fun `%s`(%s: %s, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): %s =\n", name, requestName, requestType, output)
 			if method.IsStreamingClient() {
-				fmt.Fprintf(&out, "        io.gopherex.wsproto.firstResponse(transport.stream(wsMethod%d, requests, options))\n", i)
+				fmt.Fprintf(&out, "        io.gopherex.wsproto.firstResponse(transport.stream(%s, requests, options))\n", info)
 			} else {
-				fmt.Fprintf(&out, "        transport.unary(wsMethod%d, request, options).message\n", i)
+				fmt.Fprintf(&out, "        transport.unary(%s, request, options).message\n", info)
 			}
 		}
 	}

@@ -129,6 +129,11 @@ client.bidi(flowOf(BidiRequest(text = "hello")))
 transport.close()
 ```
 
+Each service also gets a public `<Service>Methods` object (`EchoServiceMethods.unary`) holding its
+`MethodInfo` values; the generated client calls through them, and an application with its own call
+path (an outbox, per-method options) passes them to `transport.unary()` and `transport.stream()`
+directly.
+
 Generated unary/client-streaming calls suspend; generated server/bidi calls
 return a cold `Flow` that opens one RPC per collection. Cancelling the collecting
 coroutine or stopping collection early resets its RPC. `CallOptions.onHeader`

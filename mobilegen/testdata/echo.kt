@@ -8,43 +8,45 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.emitAll
 
-public class `EchoServiceClient`(private val transport: io.gopherex.wsproto.WsTransport) {
-
-    private val wsMethod0 = io.gopherex.wsproto.MethodInfo<`echo`.`v1`.`UnaryRequest`, `echo`.`v1`.`UnaryResponse`>(
+public object `EchoServiceMethods` {
+    public val `unary`: io.gopherex.wsproto.MethodInfo<`echo`.`v1`.`UnaryRequest`, `echo`.`v1`.`UnaryResponse`> = io.gopherex.wsproto.MethodInfo(
         typeName = "echo.v1.EchoService", name = "Unary",
         kind = io.gopherex.wsproto.MethodKind.UNARY,
         input = `echo`.`v1`.`UnaryRequest`.ADAPTER, output = `echo`.`v1`.`UnaryResponse`.ADAPTER,
     )
 
-    public suspend fun `unary`(request: `echo`.`v1`.`UnaryRequest`, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): `echo`.`v1`.`UnaryResponse` =
-        transport.unary(wsMethod0, request, options).message
-
-    private val wsMethod1 = io.gopherex.wsproto.MethodInfo<`echo`.`v1`.`ServerStreamRequest`, `echo`.`v1`.`ServerStreamResponse`>(
+    public val `serverStream`: io.gopherex.wsproto.MethodInfo<`echo`.`v1`.`ServerStreamRequest`, `echo`.`v1`.`ServerStreamResponse`> = io.gopherex.wsproto.MethodInfo(
         typeName = "echo.v1.EchoService", name = "ServerStream",
         kind = io.gopherex.wsproto.MethodKind.SERVER_STREAMING,
         input = `echo`.`v1`.`ServerStreamRequest`.ADAPTER, output = `echo`.`v1`.`ServerStreamResponse`.ADAPTER,
     )
 
-    public fun `serverStream`(request: `echo`.`v1`.`ServerStreamRequest`, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): Flow<`echo`.`v1`.`ServerStreamResponse`> = flow {
-        emitAll(transport.stream(wsMethod1, flowOf(request), options).message)
-    }
-
-    private val wsMethod2 = io.gopherex.wsproto.MethodInfo<`echo`.`v1`.`ClientStreamRequest`, `echo`.`v1`.`ClientStreamResponse`>(
+    public val `clientStream`: io.gopherex.wsproto.MethodInfo<`echo`.`v1`.`ClientStreamRequest`, `echo`.`v1`.`ClientStreamResponse`> = io.gopherex.wsproto.MethodInfo(
         typeName = "echo.v1.EchoService", name = "ClientStream",
         kind = io.gopherex.wsproto.MethodKind.CLIENT_STREAMING,
         input = `echo`.`v1`.`ClientStreamRequest`.ADAPTER, output = `echo`.`v1`.`ClientStreamResponse`.ADAPTER,
     )
 
-    public suspend fun `clientStream`(requests: Flow<`echo`.`v1`.`ClientStreamRequest`>, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): `echo`.`v1`.`ClientStreamResponse` =
-        io.gopherex.wsproto.firstResponse(transport.stream(wsMethod2, requests, options))
-
-    private val wsMethod3 = io.gopherex.wsproto.MethodInfo<`echo`.`v1`.`BidiRequest`, `echo`.`v1`.`BidiResponse`>(
+    public val `bidi`: io.gopherex.wsproto.MethodInfo<`echo`.`v1`.`BidiRequest`, `echo`.`v1`.`BidiResponse`> = io.gopherex.wsproto.MethodInfo(
         typeName = "echo.v1.EchoService", name = "Bidi",
         kind = io.gopherex.wsproto.MethodKind.BIDI_STREAMING,
         input = `echo`.`v1`.`BidiRequest`.ADAPTER, output = `echo`.`v1`.`BidiResponse`.ADAPTER,
     )
+}
+
+public class `EchoServiceClient`(private val transport: io.gopherex.wsproto.WsTransport) {
+
+    public suspend fun `unary`(request: `echo`.`v1`.`UnaryRequest`, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): `echo`.`v1`.`UnaryResponse` =
+        transport.unary(`EchoServiceMethods`.`unary`, request, options).message
+
+    public fun `serverStream`(request: `echo`.`v1`.`ServerStreamRequest`, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): Flow<`echo`.`v1`.`ServerStreamResponse`> = flow {
+        emitAll(transport.stream(`EchoServiceMethods`.`serverStream`, flowOf(request), options).message)
+    }
+
+    public suspend fun `clientStream`(requests: Flow<`echo`.`v1`.`ClientStreamRequest`>, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): `echo`.`v1`.`ClientStreamResponse` =
+        io.gopherex.wsproto.firstResponse(transport.stream(`EchoServiceMethods`.`clientStream`, requests, options))
 
     public fun `bidi`(requests: Flow<`echo`.`v1`.`BidiRequest`>, options: io.gopherex.wsproto.CallOptions = io.gopherex.wsproto.CallOptions()): Flow<`echo`.`v1`.`BidiResponse`> = flow {
-        emitAll(transport.stream(wsMethod3, requests, options).message)
+        emitAll(transport.stream(`EchoServiceMethods`.`bidi`, requests, options).message)
     }
 }

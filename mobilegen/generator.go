@@ -145,6 +145,13 @@ func generate(request *pluginpb.CodeGeneratorRequest, language Language) ([]*plu
 				return nil, fmt.Errorf("client name collision %q between %s and %s", key, prior, service.FullName())
 			}
 			symbols[key] = string(service.FullName())
+			if language == Kotlin {
+				methods := names[file.Path()] + "." + string(service.Name()) + "Methods"
+				if prior, exists := symbols[methods]; exists {
+					return nil, fmt.Errorf("methods object name collision %q between %s and %s", methods, prior, service.FullName())
+				}
+				symbols[methods] = string(service.FullName())
+			}
 		}
 		if language == Swift {
 			content, err := generateSwift(file, options)
