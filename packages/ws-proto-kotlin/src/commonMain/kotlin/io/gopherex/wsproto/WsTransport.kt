@@ -5,6 +5,7 @@ import kotlinx.atomicfu.locks.synchronized
 import okio.ByteString.Companion.toByteString
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -166,14 +167,22 @@ class WsTransport(
             stream.send(request.method.input.encode(request.message))
             stream.closeSend()
             val bytes = stream.recv() ?: throw WsStatusException(13, "server closed stream without a response")
-            request.options.onHeader?.invoke(stream.header.await())
             val result = request.method.output.decode(bytes)
             if (stream.recv() != null) throw WsStatusException(13, "server sent more than one response message")
             return UnaryResponse(result, stream.header.await(), stream.trailer.await())
         } finally {
             stream.cancel()
+            reportHeader(stream, request.options)
             request.options.onTrailer?.invoke(stream.trailer.await())
         }
+    }
+
+    // A refusal still carries the server's leading headers (its clock, its trace): they are reported whenever the
+    // server sent them, before the trailer, whatever the call's outcome.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun reportHeader(stream: ClientStream, options: CallOptions) {
+        val header = stream.header
+        if (header.isCompleted && header.getCompletionExceptionOrNull() == null) options.onHeader?.invoke(header.getCompleted())
     }
 
     suspend fun <I, O> stream(

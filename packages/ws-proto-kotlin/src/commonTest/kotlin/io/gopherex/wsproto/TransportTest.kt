@@ -67,4 +67,20 @@ class TransportTest {
         assertEquals(emptyMap(), stream.trailer.await())
         transport.close()
     }
+
+    @Test fun `a refused unary call still reports the leading headers`() = runTest {
+        val socket = FakeSocketFactory()
+        val transport = WsTransport("ws://localhost/rpc", socketFactory = socket, scope = backgroundScope)
+        socket.open()
+        val seen = mutableListOf<Map<String, String>>()
+        val method = MethodInfo("test.Service", "Call", MethodKind.UNARY, com.squareup.wire.ProtoAdapter.BYTES, com.squareup.wire.ProtoAdapter.BYTES)
+        val call = async { runCatching { transport.unary(method, ByteString.EMPTY, CallOptions(onHeader = { seen += it })) } }
+        testScheduler.runCurrent()
+        val id = socket.frames.first { it.kind == Kind.KIND_OPEN }.stream_id
+        socket.inject(Frame(stream_id = id, kind = Kind.KIND_HEADER, headers = mapOf("server-time" to "now")))
+        socket.inject(Frame(stream_id = id, kind = Kind.KIND_END, status = Status(code = 9, message = "refused")))
+        assertEquals(9, assertIs<WsStatusException>(call.await().exceptionOrNull()).code)
+        assertEquals(listOf(mapOf("server-time" to "now")), seen)
+        transport.close()
+    }
 }
